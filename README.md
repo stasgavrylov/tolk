@@ -17,6 +17,7 @@ When you know what you mean but can't find the words, switch to **Find a phrase*
 - Detects the source language. Ukrainian, English, and Dutch are enabled by default. Add other languages in Settings.
 - Keeps a searchable local translation history. Star entries to find them later, delete them, or pause recording.
 - Rebindable hotkeys cover translation, phrase finding, language-pair switching, suggestions, copying, and history. Optional global shortcuts translate selected text in other apps or replace it in place.
+- Fixes punctuation in selected text with ⌃⌥⌘P, without translating it.
 - Lets you choose separate models and reasoning levels for translation and phrase suggestions.
 - Shows local token counts in Settings → AI → Usage, including input, output, and per-model totals when the service reports them.
 - Supports light and dark appearances, a menu-bar icon, and hiding the Dock icon.
@@ -89,14 +90,17 @@ Tolk uses the ChatGPT sign-in flow and service endpoint used by Codex. It isn't 
 | Alternatives / idioms for selected text | ⌘E |
 | Copy translation | ⇧⌘C |
 | History | ⌘Y |
+| Fix punctuation in selected text (global) | ⌃⌥⌘P |
 
 Selecting a word or short phrase in the translation also opens alternatives. In Find a phrase, ⌘↩ stops a running search; translation-only commands are disabled. History takes you back to Translate.
 
-Rebind shortcuts in Settings → Shortcuts. Global shortcuts and the optional double-copy trigger are off by default. Selection-reading actions need Accessibility permission; normal translation in the app doesn't.
+Punctuation correction uses the translation model and keeps the text in its original language. It's for natural-language text, not a code formatter. It doesn't change translation drafts or add to translation history. In-place actions need macOS to identify the original selected text and range. If Tolk can't verify that selection, it won't paste.
+
+Rebind or clear shortcuts in Settings → Shortcuts. Other global shortcuts and the optional double-copy trigger are off by default. Selection-reading actions need Accessibility permission; normal translation in the app doesn't.
 
 ## Your data
 
-Text you submit goes to OpenAI for translation or phrase suggestions. Tolk saves sign-in credentials in macOS Keychain and translation history locally on your Mac. You can pause or clear history in the app.
+Text you submit goes to OpenAI for translation, phrase suggestions, or punctuation correction. Tolk saves sign-in credentials in macOS Keychain and translation history locally on your Mac. You can pause or clear history in the app.
 
 Usage stats cover Tolk requests on this Mac across signed-in accounts. Recording starts with this version; it doesn't recover earlier usage. These counts aren't account-wide billing, remaining quota, or dollar estimates.
 

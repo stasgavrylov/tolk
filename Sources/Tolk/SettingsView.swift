@@ -233,11 +233,15 @@ private struct ShortcutSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Text("Off by default. Set a shortcut to enable it. These work in every app, so pick combinations other apps don't use.")
+                Text("Fix punctuation uses ⌃⌥⌘P by default. Other global shortcuts are off until set. Rebind or clear any shortcut here.")
                     .font(.caption).foregroundStyle(.secondary)
                 KeyboardShortcuts.Recorder("Show / hide Tolk", name: .toggleWindow)
                 KeyboardShortcuts.Recorder("Translate selection", name: .translateSelection, onChange: needsTrust)
                 KeyboardShortcuts.Recorder("Translate selection in place", name: .replaceSelection, onChange: needsTrust)
+                KeyboardShortcuts.Recorder("Fix punctuation in place", name: .fixPunctuation, onChange: needsTrust)
+                    .accessibilityLabel("Fix punctuation in place")
+                    .accessibilityIdentifier("punctuationShortcut")
+                    .help("Correct punctuation in the selected text without translating it.")
                 Toggle("Press ⌘C twice to translate the copied text", isOn: $settings.doubleCopyTrigger)
                 HStack {
                     Image(systemName: trusted ? "checkmark.seal.fill" : "exclamationmark.triangle")

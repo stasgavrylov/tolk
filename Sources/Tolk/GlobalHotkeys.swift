@@ -4,18 +4,20 @@ import KeyboardShortcuts
 import TolkCore
 
 extension KeyboardShortcuts.Name {
-    // No defaults: nothing is registered system-wide until the user records a shortcut.
+    // Install the punctuation default at app startup, not here: rendering Settings must not register a global hotkey.
     static let toggleWindow = Self("toggleWindow")
     static let translateSelection = Self("translateSelection")
     static let replaceSelection = Self("replaceSelection")
+    static let fixPunctuation = Self("fixPunctuation")
     static let globalPairs: [Self] = (1...9).map { Self("globalPair\($0)") }
 
-    static var selectionReading: [Self] { [.translateSelection, .replaceSelection] + globalPairs }
+    static var selectionReading: [Self] { [.translateSelection, .replaceSelection, .fixPunctuation] + globalPairs }
 }
 
 /// Reads and replaces the selected text in the frontmost app.
 @MainActor
 enum SelectionService {
+    private static var pendingClipboard: Task<Void, Never>?
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
     /// Prompts for Accessibility permission if missing; returns current trust.
@@ -30,56 +32,133 @@ enum SelectionService {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
-    /// Where a selection was read: the app and its focused element.
+    /// An exact selection, not just a focused field: the user may move the selection while the AI works.
     @MainActor struct Origin {
         let pid: pid_t?
         let element: AXUIElement?
+        let range: NSRange?
+        let text: String?
+        let value: String?
+
+        func matches(_ current: Origin) -> Bool {
+            guard let pid, pid == current.pid, let element, let field = current.element, CFEqual(element, field),
+                  let range, range.length > 0, range == current.range,
+                  let text, text == current.text, value == current.value else { return false }
+            return true
+        }
 
         static func current() -> Origin {
-            Origin(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier, element: SelectionService.focusedElement())
+            let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let element = SelectionService.focusedElement()
+            let range = element.flatMap(SelectionService.selectedRange)
+            let value = element.flatMap { SelectionService.stringAttribute(kAXValueAttribute as CFString, of: $0) }
+            var text = element.flatMap(SelectionService.selectedText)
+            if text == nil, let value, let range, let indices = Range(range, in: value) { text = String(value[indices]) }
+            return Origin(pid: pid, element: element, range: range, text: text, value: value)
         }
 
-        /// Pasting is only safe while the same app and field still have focus. Fails closed when
-        /// Accessibility cannot identify the field: the caller then shows the result in the window instead.
-        var isStillFocused: Bool {
-            let now = Origin.current()
-            guard let pid, pid == now.pid, let element, let current = now.element else { return false }
-            return CFEqual(element, current)
+        var isUnchanged: Bool { matches(.current()) }
+    }
+
+    static func captureInPlaceSelection() async -> InPlaceTextController.Selection? {
+        await waitForClipboard()
+        guard isTrusted, !Task.isCancelled else { return nil }
+        let origin = Origin.current()
+        // Clipboard-only capture cannot prove which range would be overwritten. In-place actions fail closed.
+        guard let text = origin.text else { return nil }
+        return .init(text: text, isCurrent: { origin.isUnchanged }, replace: { text in
+            await replaceSelection(with: text, at: origin)
+        })
+    }
+
+    private static func waitForClipboard() async {
+        while let pendingClipboard { await pendingClipboard.value }
+    }
+
+    /// Copy and paste both temporarily own the clipboard. Cancellation may skip a queued operation,
+    /// but cannot abandon an already-posted event before its clipboard restoration finishes.
+    private static func clipboardTransaction<Value: Sendable>(
+        cancelled: Value, _ operation: @escaping @MainActor () async -> Value
+    ) async -> Value {
+        await waitForClipboard()
+        guard !Task.isCancelled else { return cancelled }
+        let work = Task { @MainActor in
+            guard !Task.isCancelled else { return cancelled }
+            return await operation()
         }
+        pendingClipboard = Task { @MainActor in
+            _ = await work.value
+            pendingClipboard = nil
+        }
+        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+    }
+
+    private static func waitForPostedEvent(_ duration: Duration) async {
+        let settling = Task { try? await Task.sleep(for: duration) }
+        await settling.value
+    }
+
+    static func copiedText(on pasteboard: NSPasteboard = .general) async -> String? {
+        await waitForClipboard()
+        guard !Task.isCancelled else { return nil }
+        return pasteboard.string(forType: .string)
     }
 
     /// Selected text via Accessibility, falling back to a simulated ⌘C (clipboard restored afterwards).
     static func readSelection() async -> String? {
+        await waitForClipboard()
+        guard !Task.isCancelled else { return nil }
         if let text = focusedElement().flatMap(selectedText), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
-        let pasteboard = NSPasteboard.general
-        let saved = snapshot(pasteboard)
-        let before = pasteboard.changeCount
-        sendKey(8 /* c */, flags: .maskCommand)
-        var text: String?
-        var copied: Int?
-        for _ in 0..<25 {
-            try? await Task.sleep(for: .milliseconds(20))
-            if pasteboard.changeCount != before {
-                text = pasteboard.string(forType: .string)
-                copied = pasteboard.changeCount
-                break
-            }
-        }
-        if let copied { restore(saved, to: pasteboard, ifStill: copied) }
-        return text
+        return await copy(on: .general, post: { sendKey(8 /* c */, flags: .maskCommand) })
     }
 
-    /// Replaces the current selection in the frontmost app by pasting, then restores the clipboard.
-    static func replaceSelection(with text: String) async {
-        let pasteboard = NSPasteboard.general
-        let saved = snapshot(pasteboard)
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        let written = pasteboard.changeCount
-        sendKey(9 /* v */, flags: .maskCommand)
-        // Give the target app time to read the pasteboard before restoring it.
-        try? await Task.sleep(for: .milliseconds(400))
-        restore(saved, to: pasteboard, ifStill: written)
+    static func copy(on pasteboard: NSPasteboard, post: @escaping @MainActor () -> Bool,
+                     read: @escaping @MainActor (NSPasteboard) -> String? = { $0.string(forType: .string) }) async -> String? {
+        await clipboardTransaction(cancelled: nil) {
+            let saved = snapshot(pasteboard)
+            let before = pasteboard.changeCount
+            guard post() else { return nil }
+            var text: String?
+            var copied: Int?
+            for _ in 0..<25 {
+                await waitForPostedEvent(.milliseconds(20))
+                let observed = pasteboard.changeCount
+                if observed != before {
+                    copied = observed
+                    text = read(pasteboard)
+                    break
+                }
+            }
+            if let copied { restore(saved, to: pasteboard, ifStill: copied) }
+            return text
+        }
+    }
+
+    static func replaceSelection(with text: String, at origin: Origin) async -> Bool {
+        await paste(text, on: .general, whenCurrent: { isTrusted && origin.isUnchanged },
+                    post: { sendKey(9 /* v */, flags: .maskCommand) })
+    }
+
+    /// Once a paste starts, finish clipboard restoration even if a newer action cancels its AI task.
+    static func paste(_ text: String, on pasteboard: NSPasteboard,
+                      whenCurrent: @escaping @MainActor () -> Bool, post: @escaping @MainActor () -> Bool) async -> Bool {
+        await clipboardTransaction(cancelled: false) {
+            guard whenCurrent(), !Task.isCancelled else { return false }
+            let saved = snapshot(pasteboard)
+            pasteboard.clearContents()
+            guard pasteboard.setString(text, forType: .string) else {
+                restore(saved, to: pasteboard, ifStill: pasteboard.changeCount)
+                return false
+            }
+            let written = pasteboard.changeCount
+            guard whenCurrent(), !Task.isCancelled, post() else {
+                restore(saved, to: pasteboard, ifStill: written)
+                return false
+            }
+            await waitForPostedEvent(.milliseconds(400))
+            restore(saved, to: pasteboard, ifStill: written)
+            return true
+        }
     }
 
     static func focusedElement() -> AXUIElement? {
@@ -92,22 +171,37 @@ enum SelectionService {
     }
 
     private static func selectedText(_ element: AXUIElement) -> String? {
+        stringAttribute(kAXSelectedTextAttribute as CFString, of: element)
+    }
+
+    private static func stringAttribute(_ attribute: CFString, of element: AXUIElement) -> String? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success
-        else { return nil }
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
         return value as? String
     }
 
-    private static func sendKey(_ code: CGKeyCode, flags: CGEventFlags) {
+    private static func selectedRange(_ element: AXUIElement) -> NSRange? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = value as! AXValue
+        var range = CFRange(location: 0, length: 0)
+        guard AXValueGetType(axValue) == .cfRange, AXValueGetValue(axValue, .cfRange, &range),
+              range.location >= 0, range.length >= 0 else { return nil }
+        return NSRange(location: range.location, length: range.length)
+    }
+
+    private static func sendKey(_ code: CGKeyCode, flags: CGEventFlags) -> Bool {
         let source = CGEventSource(stateID: .combinedSessionState)
         // Ignore modifiers still physically held from the triggering hotkey.
         source?.setLocalEventsFilterDuringSuppressionState([.permitLocalMouseEvents, .permitSystemDefinedEvents], state: .eventSuppressionStateSuppressionInterval)
-        let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
-        let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
-        down?.flags = flags
-        up?.flags = flags
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
+        down.flags = flags
+        up.flags = flags
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
     }
 
     private static func snapshot(_ pasteboard: NSPasteboard) -> [[NSPasteboard.PasteboardType: Data]] {
@@ -129,7 +223,7 @@ enum SelectionService {
     }
 }
 
-/// Registers the opt-in global hotkeys and the optional ⌘C⌘C trigger.
+/// Registers global hotkeys and the optional ⌘C⌘C trigger.
 @MainActor
 final class GlobalHotkeyController {
     private let app: AppState
@@ -137,12 +231,35 @@ final class GlobalHotkeyController {
     private let hud: HUD
     private var copyMonitor: Any?
     private var lastCopy: Date?
-    private var replaceTask: Task<Void, Never>?
+    private lazy var inPlace = InPlaceTextController(app: app, capture: SelectionService.captureInPlaceSelection) { [weak self] feedback in
+        guard let self else { return }
+        switch feedback {
+        case .working(let message): hud.show(message, sticky: true)
+        case .message(let message): hud.show(message)
+        case .error(let message): hud.show(message, isError: true)
+        case .hidden: hud.hide()
+        }
+    }
+
+    static func initializePunctuationShortcut(
+        defaults: UserDefaults = .standard,
+        current: () -> KeyboardShortcuts.Shortcut? = { KeyboardShortcuts.getShortcut(for: .fixPunctuation) },
+        assign: (KeyboardShortcuts.Shortcut) -> Void = { KeyboardShortcuts.setShortcut($0, for: .fixPunctuation) }
+    ) {
+        let marker = "tolk.punctuationShortcutInitialized"
+        guard defaults.object(forKey: marker) == nil else { return }
+        if current() == nil { assign(.init(.p, modifiers: [.command, .option, .control])) }
+        // Use the global binding's defaults domain, not profile-specific translation settings.
+        // Deleting the binding must not reinstall it on relaunch or a developer-profile launch.
+        defaults.set(true, forKey: marker)
+    }
 
     init(app: AppState, window: MainWindowController) {
         self.app = app
         self.window = window
         hud = HUD()
+        Self.initializePunctuationShortcut()
+        KeyboardShortcuts.onKeyUp(for: .fixPunctuation) { [weak self] in self?.fixPunctuation() }
         KeyboardShortcuts.onKeyUp(for: .toggleWindow) { [weak self] in self?.window.toggle() }
         KeyboardShortcuts.onKeyUp(for: .translateSelection) { [weak self] in self?.translateSelection(pair: nil) }
         KeyboardShortcuts.onKeyUp(for: .replaceSelection) { [weak self] in self?.replaceSelection() }
@@ -171,7 +288,7 @@ final class GlobalHotkeyController {
         Task {
             // Let the source app finish writing the second copy.
             try? await Task.sleep(for: .milliseconds(120))
-            guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+            guard let text = await SelectionService.copiedText(), !text.isEmpty else { return }
             self.window.show()
             self.app.loadTranslation(text: text)
         }
@@ -202,45 +319,13 @@ final class GlobalHotkeyController {
     }
 
     /// Translates the selection with the window's current target and pastes the result over it.
-    func replaceSelection() {
+    func replaceSelection() { performInPlace(.translation) }
+
+    func fixPunctuation() { performInPlace(.punctuation) }
+
+    private func performInPlace(_ operation: InPlaceTextController.Operation) {
         guard ensureTrusted() else { return }
-        replaceTask?.cancel()
-        replaceTask = Task {
-            let origin = SelectionService.Origin.current()
-            guard let text = await SelectionService.readSelection(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                hud.show("No text selected", isError: true)
-                return
-            }
-            let plan = TranslationPlanner.plan(text: text, source: nil, target: app.translator.targetLanguage, settings: app.settings)
-            hud.show("Translating \(plan.source?.shortLabel ?? "…") → \(plan.target.shortLabel)…", sticky: true)
-            do {
-                let result = try await app.translator.provider.complete(plan.request)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !Task.isCancelled, !result.isEmpty else { hud.hide(); return }
-                // Keep the user's surrounding whitespace (selections often include a trailing space/newline).
-                let leading = String(text.prefix { $0.isWhitespace }), trailing = String(text.reversed().prefix { $0.isWhitespace }.reversed())
-                guard origin.isStillFocused else {
-                    // The user moved on while we translated; pasting now would hit the wrong place.
-                    app.loadTranslation(text: text, source: plan.source.map { .language($0.code) } ?? .detect,
-                                        target: plan.target.code, translation: result)
-                    hud.show("Not pasted: couldn't confirm the original field still has focus. The translation is in the Tolk window.", isError: true)
-                    return
-                }
-                await SelectionService.replaceSelection(with: leading + result + trailing)
-                hud.hide()
-                if !app.settings.historyPaused, let history = app.history {
-                    do {
-                        try history.record(HistoryCandidate(sourceText: text, translation: result, sourceLanguage: plan.source?.code ?? "",
-                                                            targetLanguage: plan.target.code, tone: plan.tone))
-                        app.historyChanged()
-                    } catch {
-                        app.historyError = "Could not save history: \(error.localizedDescription)"
-                    }
-                }
-            } catch {
-                hud.show(error.localizedDescription, isError: true)
-            }
-        }
+        inPlace.perform(operation)
     }
 }
 

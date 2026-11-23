@@ -28,8 +28,8 @@ Agreed in the grilling session on project start; this file is the source of trut
   Cached input and reasoning output appear when reported; they are subsets, not additional tokens.
   Partially reported breakdowns are labeled; missing or invalid reports never masquerade as zero usage.
 - Accounting lives in the shared Codex client and covers translation, alternatives, idioms, sentence
-  adjustment, and phrase finding. Each logical request is counted once, including a 401 retry or duplicate
-  terminal events. Failed/incomplete responses may still report spent tokens; interrupted requests without
+  adjustment, phrase finding, and punctuation correction. Each logical request is counted once, including
+  a 401 retry or duplicate terminal events. Failed/incomplete responses may still report spent tokens; interrupted requests without
   metadata remain unknown. Attempts blocked before a network request do not count.
 - Stats start with this feature and persist locally in a separate SwiftData store, aggregated by local
   calendar date at request completion and requested model. Dev runs use a separate store. No prompts,
@@ -96,6 +96,26 @@ Agreed in the grilling session on project start; this file is the source of trut
 - Translation-only commands are unavailable in the finder. Opening history or loading an external
   translation reveals Translate without discarding the finder draft. No new global hotkeys.
 
+## Punctuation correction
+- ⌃⌥⌘P corrects punctuation in explicitly selected text in the frontmost app without translating it.
+  Rebind or clear it in Settings → Shortcuts. Clearing persists across relaunches.
+- Detect the selection's language independently of the translation window's enabled languages, direction,
+  and tone. Use the configured live translation model and the existing provider, sign-in, and usage accounting.
+- Request a structured correction. Reject empty/malformed replies and changes to wording, casing, word
+  boundaries, symbols, emoji, paragraph breaks, numeric separators, URLs, or email addresses.
+  Preserve surrounding whitespace; spacing may change directly around punctuation. Unchanged text is not pasted.
+- Backtick-marked code is immutable. Selections with unmarked identifier-adjacent brackets or complete
+  JSON must remain unchanged. These are conservative guards, not a general source-code classifier.
+- Do not change translation/finder drafts, language choices, tone, or translation history.
+- Translation and punctuation share one pending in-place action. New requests cancel older AI results.
+  Before pasting, verify the same app, focused field, selected range, selected text, and field value when
+  available. In-place actions fail closed when Accessibility cannot identify that selection; clipboard-only
+  capture remains available for opening a translation in Tolk. Moving on never pastes into a different field.
+- Fallback copying and in-place pasting share one clipboard transaction gate through restoration.
+  A queued operation can be cancelled; an already-posted copy or paste must finish its cleanup.
+  Capture, paste, and double-copy reading wait for that gate. Restore only if the clipboard still has
+  the observed change count; leave later clipboard versions alone.
+
 ## Hotkeys
 - In-app (rebindable in Settings, conflict warnings):
   - Swap (⌘⇧S): swap languages, move translation into source, re-translate.
@@ -104,7 +124,9 @@ Agreed in the grilling session on project start; this file is the source of trut
   - ⌘E suggestions, ⌘↩ translate / find phrases on the active screen (Stop while finding), ⌘Y history.
   - From Find a phrase, history switches to Translate; swap, quick pairs, phrase replacement, and
     Copy translation are disabled rather than modifying a hidden translation.
-- Global (system-wide): **all off by default**, opt-in per action in Settings with empty recorders:
+- Global (system-wide): **punctuation correction defaults to ⌃⌥⌘P**; other actions are off until
+  assigned in Settings. All can be rebound or cleared:
+  - Fix punctuation in place.
   - Show/hide window.
   - Translate selection (opens window prefilled). Optional ⌘C⌘C trigger, also off by default.
   - Translate selection and replace in place in the frontmost app.
@@ -121,5 +143,5 @@ Agreed in the grilling session on project start; this file is the source of trut
 - API-key provider, glossary, whole-sentence alternatives dropdown, document translation, push/remote.
 
 ## Done criteria
-- App builds; tests pass; every feature above works end to end, verified live; every lll TRN task closed
-  or explicitly deferred.
+- App builds; tests pass; every feature above works end to end, verified live; every in-scope tracked task
+  closed or explicitly deferred.

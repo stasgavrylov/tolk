@@ -19,6 +19,6 @@ let package = Package(
         .executableTarget(name: "TolkSmoke", dependencies: ["TolkCore"]),
         .target(name: "TolkTestSupport", dependencies: ["TolkCore"], path: "Tests/TolkTestSupport"),
         .testTarget(name: "TolkCoreTests", dependencies: ["TolkCore", "TolkTestSupport"]),
-        .testTarget(name: "TolkTests", dependencies: ["Tolk", "TolkTestSupport"]),
+        .testTarget(name: "TolkTests", dependencies: ["Tolk", "TolkTestSupport", "KeyboardShortcuts"]),
     ]
 )

@@ -550,6 +550,29 @@ import TolkTestSupport
         provider.finish(1, text: #"{"suggestions":[]}"#)
     }
 
+    @Test(arguments: ["light", "dark"])
+    func punctuationShortcutHasAnAccessibleRecorderInGlobalSettings(appearance: String) async throws {
+        let app = try await makeApp()
+        let previousTab = SettingsTab.requested
+        SettingsTab.requested = .shortcuts
+        defer { SettingsTab.requested = previousTab }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "Tolk Shortcuts"
+        window.contentViewController = NSHostingController(rootView: SettingsView(app: app))
+        window.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+        defer { window.close() }
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
+        try scrollToBottom(window)
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try element("punctuationShortcut", in: window)
+        #expect(descendants(window).contains { attribute("accessibilityLabel", of: $0) as? String == "Fix punctuation in place" })
+        #expect(!window.isKeyWindow)
+        try capture(window, named: "punctuation-shortcut-\(appearance)")
+    }
+
     private func press(_ element: NSObject) throws -> Bool {
         let action = NSSelectorFromString("accessibilityPerformPress")
         try #require(element.responds(to: action))
