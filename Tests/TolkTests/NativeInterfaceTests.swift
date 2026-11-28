@@ -15,7 +15,7 @@ import TolkTestSupport
     }()
 
     private func makeApp(provider: any LLMProvider = MockProvider { _ in .init(chunks: [], error: LLMError.notSignedIn) },
-                         usage: UsageStore? = nil) async throws -> AppState {
+                         usage: UsageStore? = nil, pasteboard: NSPasteboard = .general) async throws -> AppState {
         _ = Self.application
         // A real AX client request initializes SwiftUI's otherwise-lazy accessibility tree.
         // Query our own test process only, without changing system accessibility preferences.
@@ -28,7 +28,7 @@ import TolkTestSupport
         settings.liveTranslation = false
         return AppState(settings: settings,
                         auth: AuthController(manager: AuthManager(store: InMemoryCredentialStore())),
-                        provider: provider, history: try HistoryStore(inMemory: true), usage: usage)
+                        provider: provider, history: try HistoryStore(inMemory: true), usage: usage, pasteboard: pasteboard)
     }
 
     @Test func selectionGuardRejectsAnActualAppKitSecureField() async throws {
@@ -120,6 +120,62 @@ import TolkTestSupport
         #expect(!undo.canUndo)
     }
 
+    @Test(arguments: [false, true])
+    func imagePasteRecognizesEditableTextWithoutChangingTarget(hasText: Bool) async throws {
+        let provider = MockProvider { _ in .init(chunks: ["Waar is het station?"]) }
+        let app = try await makeApp(provider: provider)
+        app.translator.targetLanguage = "nl"
+        app.translator.sourceLanguage = "uk"
+        app.translator.sourceText = "Existing draft"
+        let registry = PaneRegistry()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: MainView(app: app, registry: registry,
+            finderRegistry: PaneRegistry(), presenter: SuggestionPresenter(translator: app.translator), openSettings: {}))
+        window.orderBack(nil)
+        defer { window.close() }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let image = NSImage(size: NSSize(width: 1000, height: 130), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            if hasText {
+                ("Where is the nearest train station?" as NSString).draw(at: NSPoint(x: 30, y: 40),
+                    withAttributes: [.font: NSFont.systemFont(ofSize: 46), .foregroundColor: NSColor.black])
+            }
+            return true
+        }
+        let data = try #require(image.tiffRepresentation)
+        #expect(board.setData(data, forType: .tiff))
+        try #require(await eventually { registry.source?.string == "Existing draft" })
+        let editor = try #require(registry.source)
+        editor.selectAll(nil)
+        #expect(editor.readSelection(from: board))
+        if hasText {
+            try #require(await eventually { editor.string == "Where is the nearest train station?" })
+            #expect(app.translator.sourceLanguage == nil)
+            #expect(app.translator.detected?.code == "en")
+            #expect(app.translator.targetLanguage == "nl")
+            #expect(provider.requests.isEmpty)
+            app.translator.translateNow()
+            try #require(await eventually { app.translator.translation == "Waar is het station?" })
+            #expect(provider.requests.first?.input == "Where is the nearest train station?")
+            app.translator.undoManager.undo()
+        } else {
+            try #require(await eventually { editor.accessibilityHelp() == "No text found in the image." })
+            #expect(provider.requests.isEmpty)
+        }
+        #expect(app.translator.sourceText == "Existing draft")
+        #expect(app.translator.sourceLanguage == "uk")
+        // When the clipboard has both representations, keep the normal text paste path.
+        #expect(board.setString("Plain text", forType: .string))
+        editor.selectAll(nil)
+        #expect(editor.readSelection(from: board))
+        #expect(app.translator.sourceText == "Plain text")
+        #expect(app.translator.sourceLanguage == "uk")
+    }
+
     @Test func streamingAppendPreservesExistingSelectionButReplacementClampsIt() {
         let editor = PaneTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 300))
         editor.string = "Hello 👍"
@@ -161,6 +217,210 @@ import TolkTestSupport
         let translation = try #require(controller.registry.translation)
         #expect(source.undoManager === app.translator.undoManager)
         #expect(translation.undoManager === app.translator.undoManager)
+    }
+
+    @Test func historyDrawerNavigatesWithArrowsAndRestoresOnReturn() async throws {
+        let app = try await makeApp()
+        try app.history?.record(HistoryCandidate(sourceText: "First source", translation: "Eerste",
+                                                 sourceLanguage: "en", targetLanguage: "nl", tone: .auto))
+        try await Task.sleep(for: .milliseconds(20))
+        try app.history?.record(HistoryCandidate(sourceText: "Second source", translation: "Tweede",
+                                                 sourceLanguage: "en", targetLanguage: "nl", tone: .formal))
+        app.showHistory = true
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.setContentSize(NSSize(width: 440, height: 560))
+        controller.window.orderBack(nil)
+        func searchField(in view: NSView) -> NSSearchField? {
+            (view as? NSSearchField) ?? view.subviews.lazy.compactMap(searchField).first
+        }
+        func table(in view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first
+        }
+        let root = try #require(controller.window.contentView)
+        try #require(await eventually { searchField(in: root) != nil && table(in: root)?.numberOfRows == 2 })
+
+        // Verify navigation bounds helper and drive real AppKit command selectors on the search field.
+        #expect(HistoryNavigation.nextIndex(current: 0, delta: 1, count: 2) == 1)
+        #expect(HistoryNavigation.nextIndex(current: 1, delta: 1, count: 2) == 1)
+        #expect(HistoryNavigation.nextIndex(current: 0, delta: -1, count: 2) == 0)
+
+        let field = try #require(searchField(in: root))
+        controller.window.makeFirstResponder(field)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        let delegate = try #require(field.delegate as? NSControlTextEditingDelegate)
+        #expect(delegate.control?(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))) == true)
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(delegate.control?(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))) == true)
+        #expect(await eventually { !app.showHistory && app.translator.sourceText == "First source" })
+        #expect(app.translator.translation == "Eerste")
+    }
+
+    @Test func phraseFinderInlineToneAndTranslateJumpWorkAtNarrowWidth() async throws {
+        let provider = ControlledProvider()
+        let app = try await makeApp(provider: provider)
+        app.finder.query = "How do I say I’m very happy for someone?"
+        app.finder.targetLanguage = "nl"
+        app.screen = .phraseFinder
+        app.finder.find()
+        #expect(await eventually { provider.requests.count == 1 })
+        provider.finish(0, text: #"{"suggestions":[{"text":"Wat fijn voor je!","note":"Warm and natural.","back":"How nice for you!"}]}"#)
+        #expect(await eventually { app.finder.result != nil })
+
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.setContentSize(NSSize(width: 440, height: 560))
+        controller.window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(controller.window.frame.width <= 442)
+
+        let tone = try element("phraseTone", in: controller.window)
+        let buttons = descendants(tone).filter { attribute("accessibilityRole", of: $0) as? String == "AXRadioButton" }
+        #expect(buttons.count == 3)
+        #expect(try press(buttons[1]))
+        #expect(app.finder.tone == .formal)
+
+        let jump = try element("phraseTranslate-0", in: controller.window)
+        #expect(try press(jump))
+        #expect(await eventually { app.screen == .translation && app.translator.sourceText == "Wat fijn voor je!" })
+        #expect(app.translator.sourceLanguage == "nl")
+    }
+
+    @Test func pinToggleSwitchesWindowLevelBetweenNormalAndFloating() async throws {
+        let app = try await makeApp()
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(120))
+
+        #expect(!app.isPinned)
+        #expect(controller.window.level == .normal)
+        let pin = try #require(descendants(controller.window).last { attribute("accessibilityIdentifier", of: $0) as? String == "pinToggle" })
+        #expect(attribute("accessibilityRole", of: pin) as? String == "AXButton")
+        _ = try press(pin)
+        #expect(await eventually { app.isPinned && controller.window.level == .floating })
+        let pinAgain = try #require(descendants(controller.window).last { attribute("accessibilityIdentifier", of: $0) as? String == "pinToggle" })
+        _ = try press(pinAgain)
+        #expect(await eventually { !app.isPinned && controller.window.level == .normal })
+    }
+
+    @Test func imageFilePasteOrDropRecognizesTextAndUpdatesReadingState() async throws {
+        let app = try await makeApp()
+        app.translator.sourceLanguage = "uk"
+        app.translator.targetLanguage = "nl"
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.orderBack(nil)
+        try #require(await eventually { controller.registry.source != nil })
+        let editor = try #require(controller.registry.source)
+
+        // Render a synthetic PNG to a temporary file URL to exercise file-drop image loading.
+        let image = NSImage(size: NSSize(width: 900, height: 120), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            ("Hello from dropped image" as NSString).draw(at: NSPoint(x: 24, y: 34),
+                withAttributes: [.font: NSFont.systemFont(ofSize: 44), .foregroundColor: NSColor.black])
+            return true
+        }
+        let tiff = try #require(image.tiffRepresentation)
+        let bitmap = try #require(NSBitmapImageRep(data: tiff))
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tolk-drop-\(UUID().uuidString).png")
+        try png.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        #expect(board.writeObjects([url as NSURL]))
+
+        #expect(PaneTextView.containsImage(on: board))
+        // Pre-populate unrelated text and select part of it; dropping at the end must not overwrite the selection.
+        app.translator.sourceText = "Keep this. "
+        try #require(await eventually { editor.string == "Keep this. " })
+        editor.setSelectedRange(NSRange(location: 0, length: 4))
+        let dropRange = NSRange(location: (editor.string as NSString).length, length: 0)
+        #expect(editor.acceptImage(from: board, replacementRange: dropRange))
+        try #require(await eventually { editor.string == "Keep this. Hello from dropped image" })
+        #expect(app.translator.sourceLanguage == nil)
+        #expect(elementIfPresent("imageReadingStatus", in: controller.window) == nil)
+
+        // Bounded file reader rejects files exceeding the byte cap without loading the whole file.
+        let oversizedURL = FileManager.default.temporaryDirectory.appendingPathComponent("tolk-oversize-\(UUID().uuidString).png")
+        try Data(repeating: 0x41, count: 2048).write(to: oversizedURL)
+        defer { try? FileManager.default.removeItem(at: oversizedURL) }
+        #expect(throws: ImageTextRecognizer.ReadError.unsupportedImage) {
+            _ = try ImageTextRecognizer.readBoundedFile(at: oversizedURL, maxBytes: 1024)
+        }
+
+        // Non-regular files (e.g. a named pipe with an image extension) are rejected without blocking.
+        let fifoURL = FileManager.default.temporaryDirectory.appendingPathComponent("tolk-fifo-\(UUID().uuidString).png")
+        #expect(mkfifo(fifoURL.path, 0o600) == 0)
+        defer { try? FileManager.default.removeItem(at: fifoURL) }
+        #expect(throws: ImageTextRecognizer.ReadError.unsupportedImage) {
+            _ = try ImageTextRecognizer.readBoundedFile(at: fifoURL, maxBytes: 1024)
+        }
+    }
+
+    @Test func adaptiveTranslateLayoutStacksBelow680AndKeepsEditorIdentity() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let app = try await makeApp(provider: MockProvider { _ in .init(chunks: ["Де найближча станція?"]) }, pasteboard: board)
+        app.settings.liveTranslation = false
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
+
+        let source = try #require(controller.registry.source)
+        let target = try #require(controller.registry.translation)
+        controller.window.makeFirstResponder(source)
+        source.insertText("Where is the nearest train station?", replacementRange: NSRange(location: 0, length: 0))
+        let selection = NSRange(location: 6, length: 5)
+        source.setSelectedRange(selection)
+        app.translator.targetLanguage = "en"
+        app.translator.translateNow()
+        #expect(await eventually { app.translator.translation == "Де найближча станція?" })
+        try await Task.sleep(for: .milliseconds(80))
+
+        // Wide split: source is to the left of translation.
+        let wideSourceFrame = source.convert(source.bounds, to: nil)
+        let wideTargetFrame = target.convert(target.bounds, to: nil)
+        #expect(wideSourceFrame.midX < wideTargetFrame.midX)
+        _ = try element("autoSwitchedBadge", in: controller.window)
+
+        // Resize below 680 pt: stacks vertically without recreating the text views or losing selection.
+        controller.window.setContentSize(NSSize(width: 440, height: 560))
+        controller.window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(controller.window.frame.width <= 442)
+        #expect(controller.registry.source === source)
+        #expect(controller.registry.translation === target)
+        #expect(source.selectedRange() == selection)
+        let narrowSourceFrame = source.convert(source.bounds, to: nil)
+        let narrowTargetFrame = target.convert(target.bounds, to: nil)
+        // In AppKit window coordinates, higher Y is visually above.
+        #expect(narrowSourceFrame.midY > narrowTargetFrame.midY)
+        _ = try element("screenPicker", in: controller.window)
+        _ = try element("pinToggle", in: controller.window)
+        _ = try element("historyToggle", in: controller.window)
+        try capture(controller.window, named: "adaptive-440-stacked")
+
+        // Inline tone picker switches directly without a dropdown menu.
+        let tonePicker = try element("tone", in: controller.window)
+        let toneButtons = descendants(tonePicker).filter { attribute("accessibilityRole", of: $0) as? String == "AXRadioButton" }
+        #expect(toneButtons.count == 3)
+        #expect(try press(try #require(toneButtons.last)))
+        #expect(app.translator.tone == .informal)
+        #expect(await eventually { app.translator.canCopyTranslation })
+        #expect(elementIfPresent("autoSwitchedBadge", in: controller.window) == nil)
+
+        // Pressing Copy updates the pasteboard and shows transient Copied confirmation.
+        let copy = try element("copy", in: controller.window)
+        #expect(try press(copy))
+        #expect(board.string(forType: .string) == "Де найближча станція?")
+        #expect(await eventually {
+            (attribute("accessibilityLabel", of: elementIfPresent("copy", in: controller.window) ?? copy) as? String) == "Copied translation"
+        })
     }
 
     @Test func pairsAreAnAccessibleMenuInTheTitlebarRatherThanAPermanentShortcutStrip() async throws {

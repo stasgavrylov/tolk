@@ -5,6 +5,10 @@ struct RoundedTabPicker<Selection: Hashable>: View {
     let title: String
     let choices: [Selection]
     @Binding var selection: Selection
+    var fontSize: CGFloat = 12
+    var horizontalPadding: CGFloat = 0
+    var fillWidth = true
+    var trackColor: Color = Color(nsColor: .windowBackgroundColor)
     let label: (Selection) -> String
 
     var body: some View {
@@ -12,16 +16,17 @@ struct RoundedTabPicker<Selection: Hashable>: View {
             ForEach(choices, id: \.self) { choice in
                 Button { selection = choice } label: {
                     Text(label(choice))
-                        .font(.system(size: 12, weight: selection == choice ? .semibold : .regular))
+                        .font(.system(size: fontSize, weight: selection == choice ? .semibold : .regular))
                         .foregroundStyle(selection == choice ? Color.primary : Color.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, horizontalPadding)
+                        .frame(maxWidth: fillWidth ? .infinity : nil, maxHeight: .infinity)
                         .contentShape(RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(SegmentStyle(selected: selection == choice))
             }
         }
         .padding(2)
-        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        .background(trackColor, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor)))
         .onMoveCommand { direction in
             guard let index = choices.firstIndex(of: selection) else { return }

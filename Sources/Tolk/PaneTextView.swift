@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TolkCore
+import UniformTypeIdentifiers
 
 /// Text view for a pane. Selecting a word or phrase with the mouse in the translation pane asks for alternatives.
 final class PaneTextView: NSTextView {
@@ -12,6 +13,147 @@ final class PaneTextView: NSTextView {
     /// Called after a mouse gesture (drag, double/triple click, shift-click) leaves a selection.
     var onMouseSelection: ((PaneTextView) -> Void)?
     var placeholder: String = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
+    var onImageText: ((String) -> Void)? {
+        didSet {
+            if onImageText != nil {
+                registerForDraggedTypes(Self.imageTypes + [.fileURL])
+            }
+        }
+    }
+    var onImagePasteStatus: ((String?) -> Void)?
+    var onImageReadingChange: ((Bool) -> Void)?
+    var onImageDragChange: ((Bool) -> Void)?
+    private var imagePasteTask: Task<Void, Never>?
+    private var imagePasteGeneration = 0
+    private static let imageTypes: [NSPasteboard.PasteboardType] = [.png, .tiff, .init("public.jpeg"), .init("public.heic")]
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + (onImageText == nil ? [] : Self.imageTypes)
+    }
+
+    static func containsImage(on pasteboard: NSPasteboard) -> Bool {
+        if pasteboard.availableType(from: imageTypes) != nil { return true }
+        return imageFileURL(from: pasteboard) != nil
+    }
+
+    private static func imageFileURL(from pasteboard: NSPasteboard) -> URL? {
+        guard let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+                                                options: [.urlReadingFileURLsOnly: true]) as? [URL] else { return nil }
+        return urls.first { url in
+            url.isFileURL && UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
+        }
+    }
+
+    private static func imageSource(from pasteboard: NSPasteboard,
+                                    preferredType: NSPasteboard.PasteboardType? = nil) -> ImageTextRecognizer.Source? {
+        if let preferredType, imageTypes.contains(preferredType), let data = pasteboard.data(forType: preferredType) {
+            return .data(data)
+        }
+        if let match = pasteboard.availableType(from: imageTypes), let data = pasteboard.data(forType: match) {
+            return .data(data)
+        }
+        if let url = imageFileURL(from: pasteboard) {
+            return .fileURL(url)
+        }
+        return nil
+    }
+
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard onImageText != nil, isEditable, interactionEnabled, Self.imageTypes.contains(type) else {
+            return super.readSelection(from: pasteboard, type: type)
+        }
+        return acceptImage(from: pasteboard, preferredType: type, replacementRange: selectedRange())
+    }
+
+    @discardableResult
+    func acceptImage(from pasteboard: NSPasteboard,
+                     preferredType: NSPasteboard.PasteboardType? = nil,
+                     replacementRange: NSRange? = nil) -> Bool {
+        guard onImageText != nil, isEditable, interactionEnabled else { return false }
+        cancelImageReading()
+        guard let source = Self.imageSource(from: pasteboard, preferredType: preferredType) else {
+            showImagePasteStatus("Couldn’t read the pasted image.")
+            return true
+        }
+        let draft = string
+        let range = replacementRange ?? selectedRange()
+        guard NSMaxRange(range) <= (draft as NSString).length else { return true }
+        imagePasteGeneration += 1
+        let generation = imagePasteGeneration
+        showImagePasteStatus(nil)
+        onImageReadingChange?(true)
+        imagePasteTask = Task { @MainActor [weak self] in
+            let text = try? await ImageTextRecognizer.recognize(source)
+            guard let self, self.imagePasteGeneration == generation else { return }
+            imagePasteTask = nil
+            onImageReadingChange?(false)
+            guard !Task.isCancelled, isEditable, interactionEnabled,
+                  window?.isVisible == true, string == draft else { return }
+            guard let text else { showImagePasteStatus("Couldn’t read the pasted image."); return }
+            guard !text.isEmpty else { showImagePasteStatus("No text found in the image."); return }
+            let updated = (draft as NSString).replacingCharacters(in: range, with: text)
+            onImageText?(updated)
+            displayModelText(updated, appendingStream: false)
+            setSelectedRange(NSRange(location: range.location + (text as NSString).length, length: 0))
+        }
+        return true
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if onImageText != nil, isEditable, interactionEnabled, Self.containsImage(on: sender.draggingPasteboard) {
+            onImageDragChange?(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if onImageText != nil, isEditable, interactionEnabled, Self.containsImage(on: sender.draggingPasteboard) {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onImageDragChange?(false)
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if onImageText != nil, isEditable, interactionEnabled, Self.containsImage(on: sender.draggingPasteboard) {
+            return true
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        onImageDragChange?(false)
+        if onImageText != nil, isEditable, interactionEnabled, Self.containsImage(on: sender.draggingPasteboard) {
+            let point = convert(sender.draggingLocation, from: nil)
+            let insertion = min(characterIndexForInsertion(at: point), (string as NSString).length)
+            return acceptImage(from: sender.draggingPasteboard,
+                               replacementRange: NSRange(location: insertion, length: 0))
+        }
+        return super.performDragOperation(sender)
+    }
+
+    private func cancelImageReading() {
+        imagePasteGeneration += 1
+        imagePasteTask?.cancel()
+        imagePasteTask = nil
+        onImageReadingChange?(false)
+    }
+
+    override func didChangeText() {
+        cancelImageReading()
+        super.didChangeText()
+        if onImageText != nil { showImagePasteStatus(nil) }
+    }
+
+    private func showImagePasteStatus(_ message: String?) {
+        setAccessibilityHelp(message ?? placeholder)
+        onImagePasteStatus?(message)
+    }
 
     override func mouseDown(with event: NSEvent) {
         let before = selectedRange()
@@ -32,6 +174,7 @@ final class PaneTextView: NSTextView {
     func displayModelText(_ text: String, appendingStream: Bool) {
         let previous = string
         guard !previous.utf16.elementsEqual(text.utf16) else { return }
+        cancelImageReading()
         let selection = selectedRange()
         if appendingStream, let storage = textStorage, storage.length > 0,
            text.utf16.starts(with: previous.utf16) {
@@ -115,6 +258,10 @@ struct PaneEditor: NSViewRepresentable {
     let registry: PaneRegistry
     var onChange: (String) -> Void
     var onMouseSelection: ((PaneTextView) -> Void)?
+    var onImageText: ((String) -> Void)?
+    var onImagePasteStatus: ((String?) -> Void)?
+    var onImageReadingChange: ((Bool) -> Void)?
+    var onImageDragChange: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -153,6 +300,10 @@ struct PaneEditor: NSViewRepresentable {
         tv.isSelectable = interactionEnabled
         tv.setAccessibilityHelp(placeholder)
         tv.onMouseSelection = onMouseSelection
+        tv.onImageText = onImageText
+        tv.onImagePasteStatus = onImagePasteStatus
+        tv.onImageReadingChange = onImageReadingChange
+        tv.onImageDragChange = onImageDragChange
         switch pane {
         case .source: registry.source = tv
         case .translation: registry.translation = tv
@@ -165,10 +316,16 @@ struct PaneEditor: NSViewRepresentable {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? PaneTextView else { return }
         tv.onMouseSelection = onMouseSelection
+        tv.onImageText = onImageText
+        tv.onImagePasteStatus = onImagePasteStatus
+        tv.onImageReadingChange = onImageReadingChange
+        tv.onImageDragChange = onImageDragChange
         tv.sharedUndoManager = undoManager
         tv.interactionEnabled = interactionEnabled
         tv.isEditable = editable && interactionEnabled
         tv.isSelectable = interactionEnabled
+        if tv.font?.pointSize != fontSize { tv.font = .systemFont(ofSize: fontSize) }
+        if tv.textContainerInset != textInset { tv.textContainerInset = textInset }
         if tv.placeholder != placeholder {
             tv.placeholder = placeholder
             tv.setAccessibilityHelp(placeholder)

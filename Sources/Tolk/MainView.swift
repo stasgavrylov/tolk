@@ -7,6 +7,10 @@ struct MainView: View {
     let finderRegistry: PaneRegistry
     let presenter: SuggestionPresenter
     let openSettings: () -> Void
+    @State private var imagePasteStatus: String?
+    @State private var isReadingImage = false
+    @State private var isDraggingImage = false
+    @State private var compactToolbar = false
 
     private var t: TranslatorModel { app.translator }
     private var settings: AppSettings { app.settings }
@@ -26,7 +30,7 @@ struct MainView: View {
                 .accessibilityHidden(app.screen != .phraseFinder)
         }
         // NSWindow owns the minimum height; a content minimum would count the toolbar twice.
-        .frame(minWidth: 720)
+        .frame(minWidth: 420)
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(EditorPalette.accent)
         .onChange(of: app.showHistory) { _, visible in
@@ -42,44 +46,70 @@ struct MainView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                ScreenSwitcher(selection: $app.screen).frame(width: 240, height: 28)
+                ScreenSwitcher(selection: $app.screen, compact: compactToolbar)
+                    .frame(width: compactToolbar ? 148 : 204, height: 28)
                     .accessibilityIdentifier("screenPicker")
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .primaryAction) {
-                if case .signedIn = app.auth.status {} else {
-                    Button("Sign in", action: openSettings)
-                        .help("Sign in with ChatGPT").accessibilityLabel("Sign in with ChatGPT")
-                }
-            }
-            if app.screen == .translation {
-                ToolbarItem(placement: .primaryAction) { pairsMenu }
-                    .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .primaryAction) {
-                    Button { app.showHistory.toggle() } label: { Label("History", systemImage: "clock.arrow.circlepath") }
-                        .labelStyle(.iconOnly)
+                HStack(spacing: 4) {
+                    if case .signedIn = app.auth.status {} else {
+                        Button("Sign in", action: openSettings)
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .help("Sign in with ChatGPT").accessibilityLabel("Sign in with ChatGPT")
+                    }
+                    if app.screen == .translation { pairsMenu }
+                    Button { app.isPinned.toggle() } label: {
+                        Image(systemName: app.isPinned ? "pin.fill" : "pin")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(app.isPinned ? EditorPalette.accent : Color.secondary)
+                            .frame(width: 26, height: 26)
+                            .background(app.isPinned ? EditorPalette.accent.opacity(0.14) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help(app.isPinned ? "Unpin window" : "Keep window on top")
+                    .accessibilityLabel(app.isPinned ? "Unpin window" : "Keep window on top")
+                    .accessibilityValue(app.isPinned ? "Pinned" : "Not pinned")
+                    .accessibilityIdentifier("pinToggle")
+                    if app.screen == .translation {
+                        Button { app.showHistory.toggle() } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(app.showHistory ? EditorPalette.accent : Color.secondary)
+                                .frame(width: 26, height: 26)
+                                .background(app.showHistory ? EditorPalette.accent.opacity(0.14) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
                         .help("History (\(settings.bindings[.history]?.displayString ?? ""))")
+                        .accessibilityLabel("History")
                         .accessibilityIdentifier("historyToggle")
+                    }
                 }
-                .sharedBackgroundVisibility(.hidden)
             }
+            .sharedBackgroundVisibility(.hidden)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 580 } action: { compactToolbar = $0 }
     }
 
     private var translationScreen: some View {
         GeometryReader { geometry in
             let drawer = geometry.size.width < 900
+            let stacked = geometry.size.width < 680
             HStack(spacing: 0) {
-                workspace(blocked: app.screen != .translation || (drawer && app.showHistory))
+                workspace(stacked: stacked, blocked: app.screen != .translation || (drawer && app.showHistory))
                 if app.showHistory && !drawer { history }
             }
             .overlay(alignment: .trailing) {
                 if app.showHistory && drawer {
                     ZStack(alignment: .trailing) {
-                        Color.primary.opacity(0.06)
+                        Color.primary.opacity(0.08)
                             .onTapGesture { app.showHistory = false }
                             .accessibilityHidden(true)
-                        history.shadow(color: .black.opacity(0.12), radius: 12, x: -4)
+                        history.shadow(color: .black.opacity(0.14), radius: 14, x: -4)
                     }
                 }
             }
@@ -88,80 +118,50 @@ struct MainView: View {
 
     private var history: some View {
         HistoryView(app: app)
-            .frame(width: 278)
+            .frame(width: 286)
             .background(Color(nsColor: .windowBackgroundColor))
             .overlay(alignment: .leading) { Divider() }
     }
 
-    private func workspace(blocked: Bool) -> some View {
-        VStack(spacing: 0) {
-            languageBar.padding(.horizontal, 16).padding(.vertical, 8)
+    private func workspace(stacked: Bool, blocked: Bool) -> some View {
+        // AnyLayout preserves PaneEditor identity across the 680 pt breakpoint so selection and undo survive resize.
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            sourcePane(stacked: stacked, enabled: !blocked)
             Divider()
-            HStack(spacing: 0) {
-                sourcePane(enabled: !blocked)
-                Divider()
-                TranslationPane(app: app, registry: registry, presenter: presenter, enabled: !blocked, openSettings: openSettings)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)))
-            .padding(14)
+                .overlay(alignment: stacked ? .center : .top) {
+                    swapButton(stacked: stacked)
+                        .padding(.top, stacked ? 0 : 7)
+                }
+                .zIndex(2)
+            TranslationPane(app: app, registry: registry, presenter: presenter,
+                            stacked: stacked, enabled: !blocked, openSettings: openSettings)
         }
         .disabled(blocked)
         .allowsHitTesting(!blocked)
         .accessibilityHidden(blocked)
     }
 
-    // MARK: Language controls
-
-    private var languageBar: some View {
-        HStack(spacing: 10) {
-            Menu {
-                Picker("Source language", selection: Binding(get: { t.sourceLanguage }, set: { t.sourceLanguage = $0 })) {
-                    Text("Detect language").tag(String?.none)
-                    ForEach(settings.enabledLanguages) { Text($0.name).tag(Optional($0.code)) }
-                }
-                .pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 5) {
-                    Text(sourceTitle).fontWeight(.semibold)
-                    if t.sourceLanguage == nil, t.detected != nil { Text("detected").foregroundStyle(.secondary) }
-                }
-            }
-            .accessibilityLabel("Source language: \(sourceTitle)")
-            .accessibilityIdentifier("sourceLanguage")
-
-            Button(action: t.swap) { Image(systemName: "arrow.left.arrow.right") }
-                .buttonStyle(.borderless)
-                .disabled(t.sourceText.isEmpty)
-                .help("Swap languages (\(settings.bindings[.swap]?.displayString ?? ""))")
-                .accessibilityLabel("Swap languages")
-                .accessibilityIdentifier("swap")
-
-            Menu {
-                Picker("Target language", selection: Binding(get: { t.targetLanguage }, set: { t.targetLanguage = $0 })) {
-                    ForEach(settings.enabledLanguages) { Text($0.name).tag($0.code) }
-                }
-                .pickerStyle(.inline)
-            } label: { Text(settings.language(t.targetLanguage).name).fontWeight(.semibold) }
-            .accessibilityLabel("Target language: \(settings.language(t.targetLanguage).name)")
-            .accessibilityIdentifier("targetLanguage")
-
-            Menu {
-                Picker("Tone", selection: Binding(get: { t.tone }, set: { t.tone = $0 })) {
-                    ForEach(Tone.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.inline)
-            } label: { Text("\(t.tone.title) tone").foregroundStyle(.secondary) }
-            .help("Formality of the translation, stored per target language")
-            .accessibilityLabel("Translation tone: \(t.tone.title)")
-            .accessibilityIdentifier("tone")
-            Spacer(minLength: 0)
+    private func swapButton(stacked: Bool) -> some View {
+        Button(action: t.swap) {
+            Image(systemName: "arrow.left.arrow.right")
+                .font(.system(size: 11, weight: .medium))
+                .rotationEffect(.degrees(stacked ? 90 : 0))
+                .frame(width: 28, height: 26)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: stacked ? 13 : 7))
+                .overlay(RoundedRectangle(cornerRadius: stacked ? 13 : 7).strokeBorder(Color(nsColor: .separatorColor)))
+                .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize(horizontal: false, vertical: true)
-        .font(.system(size: 13))
+        .buttonStyle(.plain)
+        .foregroundStyle(t.sourceText.isEmpty ? .tertiary : .secondary)
+        .disabled(t.sourceText.isEmpty)
+        .fixedSize()
+        .help("Swap languages (\(settings.bindings[.swap]?.displayString ?? ""))")
+        .accessibilityLabel("Swap languages")
+        .accessibilityIdentifier("swap")
     }
+
+    // MARK: Language controls
 
     private var sourceTitle: String {
         if let code = t.sourceLanguage ?? t.detected?.code { return settings.language(code).name }
@@ -179,7 +179,13 @@ struct MainView: View {
                     }
                 }
             }
-        } label: { Label("Language pairs", systemImage: "arrow.triangle.branch").labelStyle(.iconOnly) }
+        } label: {
+            if compactToolbar {
+                Label("Pairs", systemImage: "globe").labelStyle(.iconOnly)
+            } else {
+                Text("Pairs").font(.system(size: 12.5, weight: .medium))
+            }
+        }
         .menuStyle(.borderlessButton)
         .menuIndicator(.visible)
         .fixedSize()
@@ -188,14 +194,63 @@ struct MainView: View {
         .accessibilityIdentifier("pairsMenu")
     }
 
-    // MARK: Editors
+    // MARK: Source pane
 
-    private func sourcePane(enabled: Bool) -> some View {
+    private func sourcePane(stacked: Bool, enabled: Bool) -> some View {
         VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Menu {
+                    Picker("Source language", selection: Binding(get: { t.sourceLanguage }, set: { t.sourceLanguage = $0 })) {
+                        Text("Detect language").tag(String?.none)
+                        ForEach(settings.enabledLanguages) { Text($0.name).tag(Optional($0.code)) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(sourceTitle).fontWeight(.semibold)
+                        if t.sourceLanguage == nil, t.detected != nil {
+                            Text("detected")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .font(.system(size: 13))
+                .accessibilityLabel("Source language: \(sourceTitle)")
+                .accessibilityIdentifier("sourceLanguage")
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, stacked ? 16 : 24)
+            .frame(height: 40)
+
             PaneEditor(pane: .source, text: t.sourceText, interactionEnabled: enabled, undoManager: t.undoManager,
-                       placeholder: "Type or paste text to translate", registry: registry, onChange: { t.sourceText = $0 })
-            HStack {
-                Text("\(t.characterCount) characters").accessibilityIdentifier("charCount")
+                       placeholder: "Type, paste text, or drop an image",
+                       fontSize: stacked ? 18 : 20,
+                       textInset: NSSize(width: 14, height: 8),
+                       registry: registry, onChange: { t.sourceText = $0 },
+                       onImageText: { t.pasteRecognizedText($0) },
+                       onImagePasteStatus: { imagePasteStatus = $0 },
+                       onImageReadingChange: { isReadingImage = $0 },
+                       onImageDragChange: { isDraggingImage = $0 })
+
+            HStack(spacing: 6) {
+                if isReadingImage {
+                    ProgressView().controlSize(.mini)
+                    Text("Reading text from image…")
+                        .foregroundStyle(EditorPalette.accent)
+                        .accessibilityIdentifier("imageReadingStatus")
+                } else if let imagePasteStatus {
+                    Text(imagePasteStatus).accessibilityIdentifier("imagePasteStatus")
+                } else {
+                    Text("\(t.characterCount) characters")
+                        .monospacedDigit()
+                        .accessibilityIdentifier("charCount")
+                }
                 Spacer()
                 Button {
                     guard let source = registry.source else { return }
@@ -206,9 +261,34 @@ struct MainView: View {
                 .help("Clear source text")
                 .accessibilityLabel("Clear source text")
             }
-            .font(.caption).foregroundStyle(.secondary).padding(12)
+            .font(.caption).foregroundStyle(.secondary)
+            .padding(.horizontal, 16).padding(.vertical, 10)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .textBackgroundColor))
+        .overlay {
+            if isDraggingImage {
+                Rectangle()
+                    .strokeBorder(EditorPalette.accent, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+struct ToneSegmentedControl: View {
+    @Binding var selection: Tone
+    var identifier: String
+
+    var body: some View {
+        RoundedTabPicker(title: "Tone", choices: Tone.allCases, selection: $selection,
+                         fontSize: 11, horizontalPadding: 7, fillWidth: false,
+                         trackColor: Color.primary.opacity(0.05)) { $0.title }
+            .frame(height: 24)
+            .fixedSize()
+            .help("Formality of the translation, stored per target language")
+            .accessibilityLabel("Translation tone: \(selection.title)")
+            .accessibilityIdentifier(identifier)
     }
 }
 
@@ -216,8 +296,10 @@ private struct TranslationPane: View {
     let app: AppState
     let registry: PaneRegistry
     let presenter: SuggestionPresenter
+    let stacked: Bool
     let enabled: Bool
     let openSettings: () -> Void
+    @State private var copied = false
 
     private var t: TranslatorModel { app.translator }
     private var settings: AppSettings { app.settings }
@@ -225,16 +307,53 @@ private struct TranslationPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Menu {
+                    Picker("Target language", selection: Binding(get: { t.targetLanguage }, set: { t.targetLanguage = $0 })) {
+                        ForEach(settings.enabledLanguages) { Text($0.name).tag($0.code) }
+                    }
+                    .pickerStyle(.inline)
+                } label: { Text(settings.language(t.targetLanguage).name).fontWeight(.semibold) }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .font(.system(size: 13))
+                .accessibilityLabel("Target language: \(settings.language(t.targetLanguage).name)")
+                .accessibilityIdentifier("targetLanguage")
+
+                if t.targetWasAutoSwitched {
+                    Text("Auto-switched")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(EditorPalette.accent)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(EditorPalette.accent.opacity(0.12), in: Capsule())
+                        .accessibilityIdentifier("autoSwitchedBadge")
+                }
+
+                Spacer(minLength: 4)
+
+                ToneSegmentedControl(selection: Binding(get: { t.tone }, set: { t.tone = $0 }), identifier: "tone")
+            }
+            .padding(.leading, stacked ? 16 : 24)
+            .padding(.trailing, 16)
+            .padding(.top, stacked ? 6 : 0)
+            .frame(height: stacked ? 44 : 40)
+
             if !t.translation.isEmpty && !busy && (!t.translationIsCurrent || t.failure != nil) {
                 Text(resultStatus)
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.top, 12)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.leading, stacked ? 18 : 26).padding(.trailing, 18).padding(.top, 2)
                     .accessibilityIdentifier("resultStatus")
             }
+
             PaneEditor(pane: .translation, text: t.translation, interactionEnabled: enabled,
                        stream: (revision: t.translationRevision, isStreaming: t.isTranslating && t.translationIsPartial),
                        undoManager: t.undoManager,
-                       placeholder: outputPlaceholder, registry: registry, onChange: { t.userEditedTranslation($0) },
+                       placeholder: outputPlaceholder,
+                       fontSize: stacked ? 18 : 20,
+                       textInset: NSSize(width: stacked ? 14 : 20, height: 8),
+                       registry: registry, onChange: { t.userEditedTranslation($0) },
                        onMouseSelection: { presenter.presentForMouseSelection(from: $0) })
+
             HStack(spacing: 8) {
                 if busy { ProgressView().controlSize(.small) }
                 Text(status).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -255,18 +374,36 @@ private struct TranslationPane: View {
                     Button("Translate") { t.translateNow(); registry.restoreEditorFocus() }
                         .buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("translate")
                 }
-                Button { app.copyTranslation() } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.borderless).foregroundStyle(.secondary)
-                    .disabled(!t.canCopyTranslation)
-                    .help("Copy translation (\(settings.bindings[.copyTranslation]?.displayString ?? ""))")
-                    .accessibilityLabel("Copy translation")
-                    .accessibilityIdentifier("copy")
+                Button { app.copyTranslation() } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(copied ? EditorPalette.accent : Color(nsColor: .controlBackgroundColor),
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .foregroundStyle(copied ? EditorPalette.accentForeground : Color.primary)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(copied ? Color.clear : Color(nsColor: .separatorColor)))
+                }
+                .buttonStyle(.plain)
+                .opacity(t.canCopyTranslation ? 1 : 0.45)
+                .disabled(!t.canCopyTranslation)
+                .help("Copy translation (\(settings.bindings[.copyTranslation]?.displayString ?? ""))")
+                .accessibilityLabel(copied ? "Copied translation" : "Copy translation")
+                .accessibilityIdentifier("copy")
             }
             .buttonStyle(.borderless)
-            .font(.caption).padding(12)
+            .font(.caption)
+            .padding(.leading, stacked ? 16 : 24).padding(.trailing, 16).padding(.vertical, 10)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(EditorPalette.result)
+        .task(id: app.copyRevision) {
+            guard app.copyRevision > 0 else { return }
+            copied = true
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            copied = false
+        }
+        .onChange(of: t.translation) { _, _ in copied = false }
     }
 
     private var resultStatus: String {
@@ -301,6 +438,11 @@ enum EditorPalette {
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(red: 192/255, green: 223/255, blue: 181/255, alpha: 1)
             : NSColor(red: 52/255, green: 99/255, blue: 72/255, alpha: 1)
+    })
+    static let accentForeground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(red: 22/255, green: 36/255, blue: 26/255, alpha: 1)
+            : .white
     })
     static let result = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua

@@ -29,43 +29,22 @@ struct PhraseFinderView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("What would you like to say?").font(.system(size: 13, weight: .semibold))
-            PaneEditor(pane: .source, text: finder.query, interactionEnabled: enabled, undoManager: finder.undoManager,
-                       placeholder: "Describe a word, a feeling, or a situation…", fontSize: 17,
-                       textInset: NSSize(width: 8, height: 9), accessibilityLabel: "What would you like to say?",
-                       accessibilityIdentifier: "phraseDescription", registry: registry, onChange: { finder.query = $0 })
-                .frame(height: 64)
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor)))
-            HStack(spacing: 10) {
-                Text("Find phrases in").font(.system(size: 12)).foregroundStyle(.secondary)
-                Menu {
-                    Picker("Phrase language", selection: Binding(get: { finder.targetLanguage }, set: { finder.targetLanguage = $0 })) {
-                        ForEach(app.settings.enabledLanguages) { Text($0.name).tag($0.code) }
-                    }.pickerStyle(.inline)
-                } label: { Text(app.settings.language(finder.targetLanguage).name) }
-                .accessibilityLabel("Phrase language: \(app.settings.language(finder.targetLanguage).name)")
-                .accessibilityIdentifier("phraseTarget")
-                Menu {
-                    Picker("Phrase tone", selection: Binding(get: { finder.tone }, set: { finder.tone = $0 })) {
-                        ForEach(Tone.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.pickerStyle(.inline)
-                } label: { Text("\(finder.tone.title) tone").foregroundStyle(.secondary) }
-                .accessibilityLabel("Phrase tone: \(finder.tone.title)")
-                .accessibilityIdentifier("phraseTone")
-                Spacer(minLength: 0)
-                if let shortcut = app.settings.bindings[.translate] {
-                    Text(shortcut.displayString).font(.system(size: 12)).foregroundStyle(.secondary).accessibilityHidden(true)
+            VStack(spacing: 0) {
+                PaneEditor(pane: .source, text: finder.query, interactionEnabled: enabled, undoManager: finder.undoManager,
+                           placeholder: "Describe a word, a feeling, or a situation…", fontSize: 16.5,
+                           textInset: NSSize(width: 10, height: 9), accessibilityLabel: "What would you like to say?",
+                           accessibilityIdentifier: "phraseDescription", registry: registry, onChange: { finder.query = $0 })
+                    .frame(height: 58)
+                Divider().opacity(0.55)
+                ViewThatFits(in: .horizontal) {
+                    composerControls(compact: false)
+                    composerControls(compact: true)
                 }
-                Button(searchTitle) {
-                    if app.primaryActionRequiresSignIn { openSettings() }
-                    else { app.performPrimaryAction() }
-                }
-                .buttonStyle(.borderedProminent).controlSize(.small)
-                .disabled(!finder.canSearch && !finder.isSearching)
-                .accessibilityIdentifier("phraseSearch")
+                .padding(.horizontal, 10).padding(.vertical, 7)
             }
-            .menuStyle(.borderlessButton).font(.system(size: 13))
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(nsColor: .separatorColor)))
+
             HStack(spacing: 7) {
                 if finder.isSearching { ProgressView().controlSize(.small) }
                 Text(copyFeedback ?? status)
@@ -74,9 +53,43 @@ struct PhraseFinderView: View {
                     .help(finder.failure?.message ?? "")
                     .accessibilityIdentifier("phraseStatus")
             }
-            .frame(minHeight: 17, alignment: .leading)
+            .frame(minHeight: 16, alignment: .leading)
         }
-        .padding(.horizontal, 22).padding(.vertical, 13)
+        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private func composerControls(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            if !compact {
+                Text("In").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Menu {
+                Picker("Phrase language", selection: Binding(get: { finder.targetLanguage }, set: { finder.targetLanguage = $0 })) {
+                    ForEach(app.settings.enabledLanguages) { Text($0.name).tag($0.code) }
+                }.pickerStyle(.inline)
+            } label: { Text(app.settings.language(finder.targetLanguage).name).fontWeight(.semibold) }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .font(.system(size: 12.5))
+            .accessibilityLabel("Phrase language: \(app.settings.language(finder.targetLanguage).name)")
+            .accessibilityIdentifier("phraseTarget")
+
+            ToneSegmentedControl(selection: Binding(get: { finder.tone }, set: { finder.tone = $0 }),
+                                 identifier: "phraseTone")
+
+            Spacer(minLength: 4)
+
+            if !compact, let shortcut = app.settings.bindings[.translate] {
+                Text(shortcut.displayString).font(.system(size: 11.5)).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            Button(searchTitle) {
+                if app.primaryActionRequiresSignIn { openSettings() }
+                else { app.performPrimaryAction() }
+            }
+            .buttonStyle(.borderedProminent).controlSize(.small)
+            .disabled(!finder.canSearch && !finder.isSearching)
+            .accessibilityIdentifier("phraseSearch")
+        }
     }
 
     private var results: some View {
@@ -88,7 +101,7 @@ struct PhraseFinderView: View {
                     Text("\(result.items.count) expressions · \(app.settings.language(result.targetLanguage).name)")
                         .foregroundStyle(.secondary)
                 }
-                .font(.system(size: 12)).padding(.horizontal, 22).padding(.top, 12).padding(.bottom, 6)
+                .font(.system(size: 12)).padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 6)
                 if result.items.isEmpty {
                     emptyMessage("No fitting expressions", detail: "Try adding what you mean or who you’re speaking to.")
                 } else {
@@ -96,9 +109,9 @@ struct PhraseFinderView: View {
                         VStack(spacing: 0) {
                             ForEach(Array(result.items.enumerated()), id: \.element.id) { index, phrase in
                                 if index > 0 { Divider() }
-                                phraseRow(phrase, index: index)
+                                phraseRow(phrase, index: index, targetLanguage: result.targetLanguage)
                             }
-                        }.padding(.horizontal, 22)
+                        }.padding(.horizontal, 18)
                     }
                     .accessibilityIdentifier("phraseResults")
                 }
@@ -113,11 +126,11 @@ struct PhraseFinderView: View {
                     Text("What are you trying to express?").font(.system(size: 16, weight: .medium))
                     Text("Describe it in your own words, in any language. You don’t need to know the phrase already.")
                         .font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .frame(maxWidth: 460)
-                    HStack(spacing: 16) {
+                        .frame(maxWidth: 420)
+                    HStack(spacing: 14) {
                         example("Happy for someone", query: "How do I say I’m very happy for someone?", id: "happy")
-                        example("Wish someone a good meal", query: "How do I wish someone a good meal?", id: "meal")
-                        example("Wish someone well", query: "How do I wish someone to get well?", id: "well")
+                        example("Good meal", query: "How do I wish someone a good meal?", id: "meal")
+                        example("Get well", query: "How do I wish someone to get well?", id: "well")
                     }
                     .padding(.top, 7).font(.system(size: 12))
                 }
@@ -126,25 +139,44 @@ struct PhraseFinderView: View {
         }
     }
 
-    private func phraseRow(_ phrase: PhraseSuggestion, index: Int) -> some View {
-        HStack(spacing: 18) {
+    private func phraseRow(_ phrase: PhraseSuggestion, index: Int, targetLanguage: String) -> some View {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(phrase.text).font(.system(size: 20, weight: .medium)).textSelection(.enabled)
+                Text(phrase.text).font(.system(size: 19, weight: .medium)).textSelection(.enabled)
                     .accessibilityIdentifier("phraseOption-\(index)")
                 Text(phrase.note).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                let copied = app.copyPhrase(phrase)
-                copiedText = copied ? phrase.text : nil
-                copyFeedback = copied ? "Phrase copied" : "Clipboard unavailable. Select the phrase and use Copy."
-            } label: {
-                Label(copiedText == phrase.text ? "Copied" : "Copy", systemImage: copiedText == phrase.text ? "checkmark" : "doc.on.doc")
+            HStack(spacing: 4) {
+                Button("Translate") {
+                    app.loadTranslation(text: phrase.text, source: .language(targetLanguage))
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .help("Open this phrase in Translate")
+                .accessibilityLabel("Translate \(phrase.text)")
+                .accessibilityIdentifier("phraseTranslate-\(index)")
+
+                Button {
+                    let copied = app.copyPhrase(phrase)
+                    copiedText = copied ? phrase.text : nil
+                    copyFeedback = copied ? "Phrase copied" : "Clipboard unavailable. Select the phrase and use Copy."
+                } label: {
+                    let isCopied = copiedText == phrase.text
+                    Label(isCopied ? "Copied" : "Copy", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(isCopied ? EditorPalette.accent : Color(nsColor: .controlBackgroundColor),
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .foregroundStyle(isCopied ? EditorPalette.accentForeground : Color.primary)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isCopied ? Color.clear : Color(nsColor: .separatorColor)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy \(phrase.text)")
+                .accessibilityIdentifier("phraseCopy-\(index)")
             }
-            .buttonStyle(.borderless).font(.system(size: 12)).frame(minWidth: 68)
-            .accessibilityLabel("Copy \(phrase.text)")
-            .accessibilityIdentifier("phraseCopy-\(index)")
         }
         .padding(.vertical, 11)
     }

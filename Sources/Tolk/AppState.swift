@@ -24,9 +24,12 @@ final class AppState {
     }
     /// Bumped after history writes so list views refresh.
     private(set) var historyRevision = 0
+    /// Bumped after a successful translation copy so UI can show transient confirmation.
+    private(set) var copyRevision = 0
     var showHistory = false {
         didSet { if showHistory { screen = .translation } }
     }
+    var isPinned = false
     var historyError: String?
 
     /// Dev only: `TOLK_DEV_PI_TOKEN=1` uses Pi's ChatGPT token (read-only) instead of the Keychain login.
@@ -150,7 +153,7 @@ final class AppState {
     func copyTranslation() {
         guard canPerform(.copyTranslation) else { return }
         pasteboard.clearContents()
-        pasteboard.setString(translator.translation, forType: .string)
+        if pasteboard.setString(translator.translation, forType: .string) { copyRevision += 1 }
         translator.commitHistory()
     }
 }

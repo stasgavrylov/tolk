@@ -44,7 +44,52 @@ import TolkTestSupport
         #expect(await eventually { !p.requests.isEmpty })
         // The first remaining default from EN is EN→UK.
         #expect(m.targetLanguage == "uk")
+        #expect(m.targetWasAutoSwitched)
         #expect(p.requests[0].instructions.contains("into Ukrainian"))
+        m.targetLanguage = "nl"
+        #expect(!m.targetWasAutoSwitched)
+    }
+
+    @Test func autoSwitchedTargetClearsWhenSourceLanguageChangesOrTextClears() async {
+        let (m, p) = make()
+        m.targetLanguage = "en"
+        m.sourceText = "Where is the nearest train station?"
+        #expect(await eventually { !p.requests.isEmpty })
+        #expect(m.targetLanguage == "uk")
+        #expect(m.targetWasAutoSwitched)
+        // Dutch does not collide with the Ukrainian target, so no second auto-switch occurs.
+        m.sourceText = "Waar is het dichtstbijzijnde treinstation?"
+        #expect(await eventually { p.requests.count == 2 })
+        #expect(!m.targetWasAutoSwitched)
+
+        m.targetLanguage = "en"
+        #expect(await eventually { p.requests.count == 3 })
+        m.sourceText = "Where is the nearest train station?"
+        #expect(await eventually { p.requests.count == 4 })
+        #expect(m.targetWasAutoSwitched)
+        m.sourceText = ""
+        #expect(!m.targetWasAutoSwitched)
+
+        // Explicit source collision should not claim auto-detection switched the target.
+        m.sourceLanguage = "en"
+        m.targetLanguage = "en"
+        m.sourceText = "Hello"
+        #expect(await eventually { p.requests.count == 5 })
+        #expect(!m.targetWasAutoSwitched)
+
+        // In manual mode, pasting recognized text in a different language clears a stale auto-switched badge.
+        m.settings.liveTranslation = false
+        m.sourceText = ""
+        m.sourceLanguage = nil
+        m.targetLanguage = "en"
+        let beforeManual = p.requests.count
+        m.sourceText = "Where is the nearest train station?"
+        m.translateNow()
+        #expect(await eventually { p.requests.count == beforeManual + 1 })
+        #expect(m.targetWasAutoSwitched)
+        m.pasteRecognizedText("Waar is het dichtstbijzijnde treinstation?")
+        #expect(!m.targetWasAutoSwitched)
+        #expect(p.requests.count == beforeManual + 1)
     }
 
     @Test func toneIsStoredPerTargetAndRetranslates() async {

@@ -39,13 +39,19 @@ Agreed in the grilling session on project start; this file is the source of trut
   break translation; a later save does not silently clear a warning about already missing counts.
 
 ## Window and UI
-- Main window: joined source / translation panes, language pickers with Detect, swap, copy,
-  character count, and streaming output. Quiet green result surface in light and dark appearances.
+- Main window: full-bleed source and quiet green translation panes with pane-aligned language headers,
+  a seam-centered Swap button, an inline Auto / Formal / Informal tone switcher, a Copy button with
+  transient Copied confirmation, character count, and streaming output. When auto-detection switches the
+  target language, an Auto-switched badge appears beside the target picker until languages, tone, or the
+  detected language change, or the draft is cleared.
+- Source pane accepts pasted and dropped images (PNG, TIFF, JPEG, HEIC), recognizes text locally with
+  Apple Vision, switches source to Detect, and shows inline reading progress while OCR runs.
 - Screen switcher: compact rounded rectangles with even insets, not capsule-style toolbar chrome.
-- Tone menu sits directly beside the target language. Language pairs use an icon-only title-bar menu
-  with a visible dropdown indicator; no permanent quick-pair shortcut strip.
-- Default window 960×520; compact window 720×380. History shares wide windows and overlays the
-  workspace as a temporary drawer in compact windows.
+- Language pairs use a title-bar Pairs menu with a visible dropdown indicator; no permanent quick-pair
+  shortcut strip. A Keep on Top pin button (and Window → Keep on Top) floats the window above other apps.
+- Default window 960×520; minimum window 420×380. Below 680 pt wide, Translate stacks source over
+  translation without recreating the text editors. History shares wide windows (≥900 pt) and overlays
+  narrower windows as a drawer with ↑/↓ navigation and ↩ restore.
 - Menu-bar icon; option to hide the Dock icon.
 - Languages: Ukrainian, English, Dutch by default. Other languages can be added in Settings.
   Saved language lists are preserved.
@@ -86,8 +92,9 @@ Agreed in the grilling session on project start; this file is the source of trut
   returns 3–5 natural expressions, not a literal translation or a conversation.
 - The selected target is authoritative, including when the description is already in that language.
   Finder language/tone choices do not modify translation preferences. Uses the configured suggestions model.
-- Each option has a short meaning/usage note and Copy. Notes use the description’s language, with
-  English for ambiguous or mixed-language descriptions. The existing structured suggestions format is reused.
+- Each option has a short meaning/usage note, Copy, and a Translate button that opens the phrase in
+  Translate. Notes use the description’s language, with English for ambiguous or mixed-language
+  descriptions. The existing structured suggestions format is reused.
 - Editing the description, target, or tone cancels the pending search without starting another.
   Stop, failure, and retry preserve the draft and previous suggestions; previous options retain their
   original target label. An empty result is distinct from a malformed response.
@@ -143,7 +150,8 @@ Agreed in the grilling session on project start; this file is the source of trut
 
 ## History
 - SwiftData, local. Records each settled translation (after ~2 s pause, or on copy/swap), de-duplicated.
-- Unlimited retention; search, star, delete, clear all, pause toggle. ⌘Y opens it; clicking restores.
+- Unlimited retention; search, star, delete, clear all, pause toggle. ⌘Y opens it; ↑/↓ moves selection
+  and ↩ or clicking restores.
 - Restore is one undoable operation covering both texts, language direction, and tone. It dismisses
   history and returns focus to the editor without starting another translation.
 

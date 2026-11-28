@@ -29,16 +29,32 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         if let autosaveName { window.setFrameAutosaveName(autosaveName) }
         window.toolbarStyle = .unifiedCompact
-        window.contentMinSize = NSSize(width: 720, height: 380)
+        window.contentMinSize = NSSize(width: 420, height: 380)
         let savedFrame = window.frame
         let content = NSHostingController(rootView: MainView(
             app: app, registry: registry, finderRegistry: finderRegistry, presenter: presenter, openSettings: openSettings))
-        // NSWindow owns sizing and autosave; the host's ideal-size constraints would shrink it to 720×380.
+        // NSWindow owns sizing and autosave; the host's ideal-size constraints would shrink it to minimum size.
         content.sizingOptions = []
         window.contentViewController = content
         window.setFrame(savedFrame, display: false)
-        if window.frame.width < 720 { window.setContentSize(NSSize(width: 960, height: 520)) }
+        if window.frame.width < 420 { window.setContentSize(NSSize(width: 960, height: 520)) }
+        window.titleVisibility = window.frame.width < 580 ? .hidden : .visible
         window.center()
+        observePin()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        let visibility: NSWindow.TitleVisibility = window.frame.width < 580 ? .hidden : .visible
+        if window.titleVisibility != visibility { window.titleVisibility = visibility }
+    }
+
+    private func observePin() {
+        window.level = app.isPinned ? .floating : .normal
+        withObservationTracking {
+            _ = app.isPinned
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observePin() }
+        }
     }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { undoManager }
@@ -224,6 +240,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(.separator())
+        let pin = item("Keep on Top", #selector(togglePinAction), "")
+        pin.representedObject = "pinWindow"
+        window.addItem(pin)
         window.addItem(item("Show Translator", #selector(showMainAction), "0"))
         menu.addItem(submenu(window, "Window"))
         NSApp.windowsMenu = window
@@ -263,8 +283,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if let raw = item.representedObject as? String, let screen = AppState.Screen(rawValue: raw) {
             item.state = app.screen == screen ? .on : .off
         }
+        if let raw = item.representedObject as? String, raw == "pinWindow" {
+            item.state = app.isPinned ? .on : .off
+        }
         return true
     }
+
+    @objc private func togglePinAction() { app.isPinned.toggle() }
 
     @objc private func selectScreenAction(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let screen = AppState.Screen(rawValue: raw) else { return }

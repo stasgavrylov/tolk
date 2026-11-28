@@ -33,6 +33,7 @@ public final class TranslatorModel {
     public var sourceLanguage: String? { didSet { if sourceLanguage != oldValue { settings.lastSource = sourceLanguage; languagesChanged() } } }
     public var targetLanguage: String { didSet { if targetLanguage != oldValue { settings.lastTarget = targetLanguage; languagesChanged() } } }
     public private(set) var detected: Detection?
+    public private(set) var targetWasAutoSwitched = false
     public private(set) var isTranslating = false
     public private(set) var isSmoothing = false
     public var errorMessage: String? { failure?.message }
@@ -62,6 +63,7 @@ public final class TranslatorModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var lastRequestKey: String?
     @ObservationIgnored private var adjustingLanguages = false
+    @ObservationIgnored private var autoSwitchedSource: String?
     /// Inputs that produced the current `translation` (for history and swap).
     @ObservationIgnored private var completed: HistoryCandidate?
     @ObservationIgnored private var smoothingRetry: SmoothingContext?
@@ -79,6 +81,7 @@ public final class TranslatorModel {
         get { settings.tone(for: targetLanguage) }
         set {
             guard newValue != tone else { return }
+            clearAutoSwitched()
             settings.setTone(newValue, for: targetLanguage)
             translateNow()
         }
@@ -100,6 +103,20 @@ public final class TranslatorModel {
 
     // MARK: Translation
 
+    /// Load recognized text as one undoable edit, respecting the normal live/manual setting.
+    public func pasteRecognizedText(_ text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text != sourceText || sourceLanguage != nil else { return }
+        registerUndo(snapshot(toneTargets: []), named: "Paste Image Text")
+        adjustingLanguages = true
+        sourceLanguage = nil
+        sourceText = text
+        adjustingLanguages = false
+        detected = LanguageDetector(candidates: settings.enabledLanguages.map(\.code)).detect(text)
+        if targetWasAutoSwitched, detected?.code != autoSwitchedSource { clearAutoSwitched() }
+        sourceEdited()
+    }
+
     private func sourceEdited() {
         guard !adjustingLanguages else { return }
         cancelInFlight()
@@ -109,6 +126,7 @@ public final class TranslatorModel {
             translation = ""
             translationIsPartial = false
             detected = nil
+            clearAutoSwitched()
             failure = nil
             completed = nil
             lastRequestKey = nil
@@ -132,8 +150,14 @@ public final class TranslatorModel {
 
     private func languagesChanged() {
         guard !adjustingLanguages else { return }
+        clearAutoSwitched()
         dismissSuggestions()
         if !sourceText.isEmpty { translateNow() }
+    }
+
+    private func clearAutoSwitched() {
+        targetWasAutoSwitched = false
+        autoSwitchedSource = nil
     }
 
     /// ⌘↩: translate immediately, even if the input was already translated.
@@ -189,9 +213,17 @@ public final class TranslatorModel {
         let plan = TranslationPlanner.plan(text: text, source: sourceLanguage, target: targetLanguage, settings: settings)
         detected = plan.detected
         if plan.target.code != targetLanguage {
+            if let detectedCode = plan.detected?.code {
+                targetWasAutoSwitched = true
+                autoSwitchedSource = detectedCode
+            } else {
+                clearAutoSwitched()
+            }
             adjustingLanguages = true
             targetLanguage = plan.target.code
             adjustingLanguages = false
+        } else if targetWasAutoSwitched, plan.detected?.code != autoSwitchedSource {
+            clearAutoSwitched()
         }
         let target = plan.target, source = plan.source, tone = plan.tone
         let request = plan.request
@@ -272,6 +304,7 @@ public final class TranslatorModel {
         else { return }
         commitHistory()
         cancelInFlight()
+        clearAutoSwitched()
         let oldTranslation = translation
         adjustingLanguages = true
         sourceLanguage = targetLanguage
@@ -286,6 +319,7 @@ public final class TranslatorModel {
 
     public func applyQuickPair(_ index: Int) {
         guard let pair = settings.quickPair(at: index) else { return }
+        clearAutoSwitched()
         adjustingLanguages = true
         sourceLanguage = pair.source
         targetLanguage = pair.target
@@ -308,6 +342,7 @@ public final class TranslatorModel {
             registerUndo(snapshot(toneTargets: [targetLanguage, target ?? targetLanguage]), named: "Restore Translation")
         }
         cancelInFlight()
+        clearAutoSwitched()
         failure = nil
         adjustingLanguages = true
         switch source {
@@ -374,6 +409,7 @@ public final class TranslatorModel {
     private func restoreSnapshot(_ previous: EditorSnapshot, named name: String) {
         registerUndo(snapshot(toneTargets: Array(previous.tonePreferences.keys)), named: name)
         cancelInFlight()
+        clearAutoSwitched()
         dismissSuggestions()
         adjustingLanguages = true
         sourceLanguage = previous.sourceLanguage
