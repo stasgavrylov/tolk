@@ -19,6 +19,7 @@ public actor AuthManager: CodexCredentialSource {
     private var cached: OAuthCredentials?
     private var loaded = false
     private var refreshTask: Task<OAuthCredentials, Error>?
+    private var sessionGeneration = 0
 
     public init(
         store: CredentialStore,
@@ -40,16 +41,22 @@ public actor AuthManager: CodexCredentialSource {
 
     public func signIn(_ credentials: OAuthCredentials) throws {
         try store.save(credentials)
+        invalidateRefresh()
         cached = credentials
         loaded = true
     }
 
     public func signOut() throws {
-        refreshTask?.cancel()
-        refreshTask = nil
         try store.delete()
+        invalidateRefresh()
         cached = nil
         loaded = true
+    }
+
+    private func invalidateRefresh() {
+        sessionGeneration += 1
+        refreshTask?.cancel()
+        refreshTask = nil
     }
 
     public func currentAuth() async throws -> CodexAuth {
@@ -60,35 +67,36 @@ public actor AuthManager: CodexCredentialSource {
         return try await refreshed(from: creds)
     }
 
-    public func authAfterUnauthorized() async throws -> CodexAuth {
+    public func authAfterUnauthorized(rejected: CodexAuth) async throws -> CodexAuth {
         guard let creds = try credentials() else { throw LLMError.notSignedIn }
+        // A request started under another account must not retry with this account's credentials.
+        guard creds.accountId == rejected.accountId else { throw LLMError.sessionChanged }
+        if creds.accessToken != rejected.accessToken { return try await currentAuth() }
         return try await refreshed(from: creds)
     }
 
     private func refreshed(from creds: OAuthCredentials) async throws -> CodexAuth {
+        let generation = sessionGeneration
         let task: Task<OAuthCredentials, Error>
         if let refreshTask {
             task = refreshTask
         } else {
-            let refresher = self.refresher
-            let token = creds.refreshToken
-            task = Task { try await refresher(token) }
-            refreshTask = task
-        }
-        do {
-            var fresh = try await task.value
-            if refreshTask == task {
-                refreshTask = nil
+            task = Task {
+                defer { if sessionGeneration == generation { refreshTask = nil } }
+                var fresh = try await refresher(creds.refreshToken)
+                guard sessionGeneration == generation else { throw LLMError.sessionChanged }
+                guard fresh.accountId == creds.accountId else { throw LLMError.unauthorized }
                 if fresh.email == nil { fresh.email = creds.email }
                 try store.save(fresh)
                 cached = fresh
+                return fresh
             }
-            let current = cached ?? fresh
-            return CodexAuth(accessToken: current.accessToken, accountId: current.accountId)
-        } catch {
-            if refreshTask == task { refreshTask = nil }
-            throw error
+            refreshTask = task
         }
+        let result = await task.result
+        guard sessionGeneration == generation else { throw LLMError.sessionChanged }
+        let fresh = try result.get()
+        return CodexAuth(accessToken: fresh.accessToken, accountId: fresh.accountId)
     }
 }
 
@@ -146,7 +154,8 @@ public struct KeychainError: Error, LocalizedError {
 public final class InMemoryCredentialStore: CredentialStore, @unchecked Sendable {
     private let lock = NSLock()
     private var value: OAuthCredentials?
-    public private(set) var saveCount = 0
+    private var saves = 0
+    public var saveCount: Int { lock.withLock { saves } }
 
     public init(_ value: OAuthCredentials? = nil) { self.value = value }
 
@@ -154,12 +163,13 @@ public final class InMemoryCredentialStore: CredentialStore, @unchecked Sendable
     public func save(_ credentials: OAuthCredentials) throws {
         lock.withLock {
             value = credentials
-            saveCount += 1
+            saves += 1
         }
     }
     public func delete() throws { lock.withLock { value = nil } }
 }
 
+#if DEBUG
 /// Development-only: reads Pi's existing openai-codex token read-only. Never refreshes or writes it.
 public struct PiDevCredentialSource: CodexCredentialSource {
     public static let path = NSString(string: "~/.pi/agent/auth.json").expandingTildeInPath
@@ -176,7 +186,8 @@ public struct PiDevCredentialSource: CodexCredentialSource {
         return CodexAuth(accessToken: access, accountId: account)
     }
 
-    public func authAfterUnauthorized() async throws -> CodexAuth {
+    public func authAfterUnauthorized(rejected: CodexAuth) async throws -> CodexAuth {
         throw LLMError.unauthorized
     }
 }
+#endif

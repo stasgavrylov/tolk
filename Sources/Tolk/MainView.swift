@@ -10,7 +10,6 @@ struct MainView: View {
 
     private var t: TranslatorModel { app.translator }
     private var settings: AppSettings { app.settings }
-    private var busy: Bool { t.isTranslating || t.isSmoothing }
 
     var body: some View {
         // Keep both native editors mounted: recreating them would discard selection and typing undo.
@@ -101,7 +100,7 @@ struct MainView: View {
             HStack(spacing: 0) {
                 sourcePane(enabled: !blocked)
                 Divider()
-                translationPane(enabled: !blocked)
+                TranslationPane(app: app, registry: registry, presenter: presenter, enabled: !blocked, openSettings: openSettings)
             }
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -171,11 +170,13 @@ struct MainView: View {
 
     private var pairsMenu: some View {
         Menu {
-            ForEach(Array(settings.quickPairs.prefix(9).enumerated()), id: \.offset) { index, pair in
-                Toggle(isOn: Binding(get: { t.sourceLanguage == pair.source && t.targetLanguage == pair.target },
-                                     set: { if $0 { t.applyQuickPair(index) } })) {
-                    let source = pair.source.map { settings.language($0).name } ?? "Detect language"
-                    Text("\(source) → \(settings.language(pair.target).name)    \(settings.bindings[InAppAction.pairs[index]]?.displayString ?? "")")
+            ForEach(0..<9, id: \.self) { index in
+                if let pair = settings.quickPair(at: index) {
+                    Toggle(isOn: Binding(get: { t.sourceLanguage == pair.source && t.targetLanguage == pair.target },
+                                         set: { if $0 { t.applyQuickPair(index) } })) {
+                        let source = pair.source.map { settings.language($0).name } ?? "Detect language"
+                        Text("\(source) → \(settings.language(pair.target).name)    \(settings.bindings[InAppAction.pairs[index]]?.displayString ?? "")")
+                    }
                 }
             }
         } label: { Label("Language pairs", systemImage: "arrow.triangle.branch").labelStyle(.iconOnly) }
@@ -209,15 +210,29 @@ struct MainView: View {
         }
         .frame(maxWidth: .infinity)
     }
+}
 
-    private func translationPane(enabled: Bool) -> some View {
+private struct TranslationPane: View {
+    let app: AppState
+    let registry: PaneRegistry
+    let presenter: SuggestionPresenter
+    let enabled: Bool
+    let openSettings: () -> Void
+
+    private var t: TranslatorModel { app.translator }
+    private var settings: AppSettings { app.settings }
+    private var busy: Bool { t.isTranslating || t.isSmoothing }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !t.translation.isEmpty && !busy && (!t.translationIsCurrent || t.failure != nil) {
                 Text(resultStatus)
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.top, 12)
                     .accessibilityIdentifier("resultStatus")
             }
-            PaneEditor(pane: .translation, text: t.translation, interactionEnabled: enabled, undoManager: t.undoManager,
+            PaneEditor(pane: .translation, text: t.translation, interactionEnabled: enabled,
+                       stream: (revision: t.translationRevision, isStreaming: t.isTranslating && t.translationIsPartial),
+                       undoManager: t.undoManager,
                        placeholder: outputPlaceholder, registry: registry, onChange: { t.userEditedTranslation($0) },
                        onMouseSelection: { presenter.presentForMouseSelection(from: $0) })
             HStack(spacing: 8) {

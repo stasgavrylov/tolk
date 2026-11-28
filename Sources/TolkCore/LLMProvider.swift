@@ -49,6 +49,7 @@ public struct LLMRequest: Sendable {
 public enum LLMError: Error, Equatable, LocalizedError {
     case notSignedIn
     case unauthorized
+    case sessionChanged
     case usageLimit(message: String, resetsInSeconds: Int?)
     case http(status: Int, message: String)
     case server(code: String?, message: String)
@@ -65,6 +66,7 @@ public enum LLMError: Error, Equatable, LocalizedError {
         switch self {
         case .notSignedIn: "Not signed in. Sign in with ChatGPT in Settings → AI."
         case .unauthorized: "ChatGPT session expired. Sign in again in Settings → AI."
+        case .sessionChanged: "Your ChatGPT account changed. Try again."
         case .usageLimit(let message, let resets):
             if let resets { "Usage limit reached (\(message)). Resets in \(resets / 60) min." }
             else { "Usage limit reached: \(message)" }

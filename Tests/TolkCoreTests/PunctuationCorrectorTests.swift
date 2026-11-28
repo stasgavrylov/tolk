@@ -20,7 +20,7 @@ import TolkTestSupport
         ("Hi 👩🏽‍💻 how are you", "Hi, 👩🏽‍💻! how are you?"),
         ("See https://example.com/path", "See https://example.com/path."),
         ("Call `print(1)` please", "Call `print(1)`, please."),
-        ("print(1)", "print(1)"),
+        ("Use ``a`b`` please", "Use ``a`b``, please."),
         ("Use `a,b` please", "Use `a,b`, please."),
         ("Hello (world how are you)", "Hello (world, how are you?)!")
     ])
@@ -74,13 +74,10 @@ import TolkTestSupport
     }
 
     @Test(arguments: [
-        ("print(1)", "print[1]"),
-        ("items[0]", "items{0}"),
-        ("obj.call(a,b)", "obj.call(a;b)"),
         ("Use `a,b` please", "Use `a;b` please."),
-        ("```swift\nfoo(a,b)\n```", "```swift\nfoo(a;b)\n```"),
-        (#"{"a":1}"#, #"{"a";1}"#),
-        (#"{"a":1}"#, #"["a",1]"#)
+        ("Example:\n```swift\nfoo(a,b)\n```", "Example:\n```swift\nfoo(a;b)\n```"),
+        ("Use `a,b` please", "Use `a,b`` please."),
+        ("Open items [0]", "Open items[0].")
     ])
     func rejectsChangesInsideIdentifiableCode(pair: (String, String)) async throws {
         let response = try reply(pair.1)
@@ -107,6 +104,16 @@ import TolkTestSupport
         await #expect(throws: LLMError.self) {
             try await PunctuationCorrector.correct("Hello world", model: model, using: provider)
         }
+    }
+
+    @Test func immutableSelectionsNeverStartAnAIRequest() async throws {
+        let inputs = [" \tprint(1)\n", "items[0]", "obj.call(a,b)", "`a,b`", "```swift\nfoo(a,b)\n```", #"{"a":1}"#, "text with `unclosed"]
+        let provider = MockProvider { _ in .init(chunks: [], error: LLMError.unauthorized) }
+        for input in inputs {
+            let result = try await PunctuationCorrector.correct(input, model: model, using: provider)
+            #expect(result == input)
+        }
+        #expect(provider.requests.isEmpty)
     }
 
     @Test func emptySelectionNeverStartsAnAIRequest() async {

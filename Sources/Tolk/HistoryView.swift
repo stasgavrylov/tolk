@@ -7,6 +7,9 @@ struct HistoryView: View {
     @State private var starredOnly = false
     @State private var confirmClear = false
     @State private var entries: [HistoryEntry] = []
+    @State private var loadedQuery: String?
+    @State private var limit = 100
+    @State private var hasMore = false
     @State private var loadError: String?
     @State private var actionError: String?
     @FocusState private var searchFocused: Bool
@@ -34,7 +37,11 @@ struct HistoryView: View {
             if app.settings.historyPaused {
                 Label("History is paused", systemImage: "pause.circle").font(.caption).foregroundStyle(.secondary)
             }
-            if loadError != nil {
+            if loadedQuery != query {
+                Spacer()
+                ProgressView().controlSize(.small).accessibilityLabel("Searching history")
+                Spacer()
+            } else if loadError != nil {
                 Spacer()
             } else if entries.isEmpty {
                 Spacer()
@@ -42,19 +49,25 @@ struct HistoryView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
             } else {
-                List(entries) { entry in
-                    HistoryRow(entry: entry, onRestore: { app.restore(entry) },
-                               onStar: { perform { try app.history?.toggleStar(entry) } },
-                               onDelete: { perform { try app.history?.delete(entry) } })
+                List {
+                    ForEach(entries) { entry in
+                        HistoryRow(entry: entry, onRestore: { app.restore(entry) },
+                                   onStar: { perform { try app.history?.toggleStar(entry) } },
+                                   onDelete: { perform { try app.history?.delete(entry) } })
+                    }
                 }
                 .listStyle(.inset).accessibilityIdentifier("historyList")
+                if hasMore {
+                    Button("Show more") { limit += 100; reload() }
+                        .accessibilityIdentifier("historyShowMore")
+                }
             }
             HStack {
                 Toggle("Pause history", isOn: Binding(get: { app.settings.historyPaused }, set: { app.settings.historyPaused = $0 }))
                     .toggleStyle(.checkbox)
                 Spacer()
                 Button("Clear…", role: .destructive) { confirmClear = true }
-                    .disabled(entries.isEmpty || loadError != nil)
+                    .disabled(loadedQuery != query || entries.isEmpty || loadError != nil)
             }
             .font(.caption)
         }
@@ -62,9 +75,15 @@ struct HistoryView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Translation history")
         .accessibilityIdentifier("historyPanel")
-        .onAppear { reload(); searchFocused = true }
-        .onChange(of: query) { reload() }
-        .onChange(of: starredOnly) { reload() }
+        .onAppear { searchFocused = true }
+        .task(id: query) {
+            if !query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            reload()
+        }
+        .onChange(of: starredOnly) { limit = 100; reload() }
         .onChange(of: app.historyRevision) { reload() }
         .onExitCommand { app.showHistory = false }
         .confirmationDialog("Clear history?", isPresented: $confirmClear) {
@@ -74,13 +93,17 @@ struct HistoryView: View {
     }
 
     private func reload() {
+        if loadedQuery != query { limit = 100 }
+        loadedQuery = query
         guard let store = app.history else {
             entries = []
             loadError = app.historyError ?? "History isn’t available."
             return
         }
         do {
-            entries = try store.entries(matching: query, starredOnly: starredOnly)
+            let results = try store.entries(matching: query, starredOnly: starredOnly, limit: limit + 1)
+            entries = Array(results.prefix(limit))
+            hasMore = results.count > limit
             loadError = nil
         } catch {
             entries = []

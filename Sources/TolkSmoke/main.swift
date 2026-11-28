@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import TolkCore
 
@@ -44,7 +45,7 @@ do {
     let raw = try await timed("alternatives for '\(firstWords)'", LLMRequest(
         model: ModelChoice.suggestionsDefault,
         instructions: Prompts.alternatives(source: ru, target: nl, tone: .auto),
-        input: Prompts.alternativesInput(sourceText: source, translation: translation, selection: firstWords),
+        input: try Prompts.alternativesInput(sourceText: source, translation: translation, selection: firstWords),
         format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema)))
     let items = try PhraseSuggestion.parse(raw, excluding: firstWords)
     print("  parsed \(items.count) suggestions")
@@ -53,11 +54,11 @@ do {
     else { fatalError("no suggestion") }
     _ = try await timed("smooth '\(pick.text)'", LLMRequest(
         model: model, instructions: Prompts.smoothing(source: ru, target: nl),
-        input: Prompts.smoothingInput(sourceText: source, markedTranslation: replaced.marked)))
+        input: try Prompts.smoothingInput(sourceText: source, edit: replaced)))
     let idioms = try await timed("idioms for 'вешай нос'", LLMRequest(
         model: ModelChoice.suggestionsDefault,
         instructions: Prompts.idioms(source: ru, target: nl, tone: .auto),
-        input: Prompts.idiomsInput(sourceText: source, selection: "не вешай нос"),
+        input: try Prompts.idiomsInput(sourceText: source, selection: "не вешай нос"),
         format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema)))
     print("  parsed \(try PhraseSuggestion.parse(idioms).count) idioms")
     print("SMOKE OK")
@@ -65,3 +66,7 @@ do {
     print("SMOKE FAILED: \(error.localizedDescription)")
     exit(1)
 }
+
+#else
+print("TolkSmoke is available only in debug builds.")
+#endif

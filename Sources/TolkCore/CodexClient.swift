@@ -14,8 +14,20 @@ public struct CodexAuth: Sendable, Equatable {
 public protocol CodexCredentialSource: Sendable {
     /// A currently valid token, refreshed proactively when close to expiry.
     func currentAuth() async throws -> CodexAuth
-    /// Called after a 401: force a refresh, or throw `LLMError.unauthorized`.
-    func authAfterUnauthorized() async throws -> CodexAuth
+    /// Called after a 401 with the credentials that were rejected. May reuse a newer token for the same account.
+    func authAfterUnauthorized(rejected: CodexAuth) async throws -> CodexAuth
+}
+
+/// Shared nonpersistent HTTP policy for OAuth tokens and Codex responses.
+enum CodexTransport {
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
+        return URLSession(configuration: configuration)
+    }()
 }
 
 /// Client for the ChatGPT-subscription Codex Responses endpoint (SSE streaming).
@@ -27,10 +39,10 @@ public struct CodexClient: LLMProvider {
     let url: URL
     private let onUsage: (@Sendable (UsageObservation) async -> Void)?
 
-    public init(credentials: CodexCredentialSource, session: URLSession = .shared, url: URL = CodexClient.defaultURL,
+    public init(credentials: CodexCredentialSource, session: URLSession? = nil, url: URL = CodexClient.defaultURL,
                 onUsage: (@Sendable (UsageObservation) async -> Void)? = nil) {
         self.credentials = credentials
-        self.session = session
+        self.session = session ?? CodexTransport.session
         self.url = url
         self.onUsage = onUsage
     }
@@ -74,14 +86,18 @@ public struct CodexClient: LLMProvider {
         var r = URLRequest(url: url)
         r.httpMethod = "POST"
         r.timeoutInterval = 60
-        r.setValue("Bearer \(auth.accessToken)", forHTTPHeaderField: "Authorization")
-        r.setValue(auth.accountId, forHTTPHeaderField: "chatgpt-account-id")
+        Self.applyAuth(auth, to: &r)
         r.setValue("responses=experimental", forHTTPHeaderField: "OpenAI-Beta")
         r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.setValue("tolk", forHTTPHeaderField: "originator")
         r.httpBody = try Self.body(for: request)
         return r
+    }
+
+    private static func applyAuth(_ auth: CodexAuth, to request: inout URLRequest) {
+        request.setValue("Bearer \(auth.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue(auth.accountId, forHTTPHeaderField: "chatgpt-account-id")
     }
 
     private func run(_ request: LLMRequest, continuation: AsyncThrowingStream<String, Error>.Continuation) async throws {
@@ -94,8 +110,10 @@ public struct CodexClient: LLMProvider {
             started = true
             var (bytes, response) = try await session.bytes(for: initialRequest)
             if (response as? HTTPURLResponse)?.statusCode == 401 {
-                auth = try await credentials.authAfterUnauthorized()
-                (bytes, response) = try await session.bytes(for: urlRequest(request, auth: auth))
+                auth = try await credentials.authAfterUnauthorized(rejected: auth)
+                var retry = initialRequest
+                Self.applyAuth(auth, to: &retry)
+                (bytes, response) = try await session.bytes(for: retry)
             }
             guard let http = response as? HTTPURLResponse else { throw LLMError.invalidResponse("no HTTP response") }
             guard (200..<300).contains(http.statusCode) else {
@@ -108,27 +126,20 @@ public struct CodexClient: LLMProvider {
             }
 
             var parser = SSEParser()
-            var line = Data()
+            let decoder = JSONDecoder()
             var completed = false
-            func handle(_ payloads: [String]) throws {
-                for payload in payloads {
-                    if try Self.handleEvent(payload, continuation: continuation, onUsage: { report in
-                        // Aliased/duplicate terminal events are not additional requests.
-                        // Prefer a usable report if an earlier alias omitted its metadata.
-                        if case .reported? = usage { return }
-                        if report != .notReported || usage == nil { usage = report }
-                    }) { completed = true }
-                }
+            func handle(_ payload: String) throws {
+                if try Self.handleEvent(payload, decoder: decoder, continuation: continuation, onUsage: { report in
+                    // Aliased/duplicate terminal events are not additional requests.
+                    // Prefer a usable report if an earlier alias omitted its metadata.
+                    if case .reported? = usage { return }
+                    if report != .notReported || usage == nil { usage = report }
+                }) { completed = true }
             }
             for try await byte in bytes {
-                line.append(byte)
-                if byte == UInt8(ascii: "\n") {
-                    try handle(parser.feed(line))
-                    line.removeAll(keepingCapacity: true)
-                }
+                if let payload = try parser.append(byte) { try handle(payload) }
             }
-            try handle(parser.feed(line))
-            try handle(parser.finish())
+            for payload in try parser.finish() { try handle(payload) }
             try Task.checkCancellation()
             if !completed { throw LLMError.invalidResponse("stream ended before completion") }
             outcome = .success(())
@@ -141,16 +152,34 @@ public struct CodexClient: LLMProvider {
         try outcome.get()
     }
 
+    private struct EventHeader: Decodable {
+        let type: String
+        let delta: String?
+
+        private enum CodingKeys: String, CodingKey { case type, delta }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            type = try fields.decode(String.self, forKey: .type)
+            delta = type == "response.output_text.delta" ? try? fields.decodeIfPresent(String.self, forKey: .delta) : nil
+        }
+    }
+
     /// Returns true when the event marks the end of the response.
-    static func handleEvent(_ payload: String, continuation: AsyncThrowingStream<String, Error>.Continuation,
+    private static func handleEvent(_ payload: String, decoder: JSONDecoder,
+                                    continuation: AsyncThrowingStream<String, Error>.Continuation,
                             onUsage: ((UsageReport) -> Void)? = nil) throws -> Bool {
         guard payload != "[DONE]" else { return true }
-        guard let data = payload.data(using: .utf8),
-              let event = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else { return false }
-        switch event["type"]?.stringValue {
-        case "response.output_text.delta":
-            if let delta = event["delta"]?.stringValue { continuation.yield(delta) }
+        let data = Data(payload.utf8)
+        guard let header = try? decoder.decode(EventHeader.self, from: data) else { return false }
+        if header.type == "response.output_text.delta" {
+            if let delta = header.delta { continuation.yield(delta) }
+            return false
+        }
+        // Dynamic metadata retains its existing tolerant usage and error interpretation.
+        guard ["response.completed", "response.done", "response.incomplete", "response.failed", "error"].contains(header.type),
+              let event = try? decoder.decode(JSONValue.self, from: data) else { return false }
+        switch header.type {
         case "response.completed", "response.done":
             onUsage?(usageReport(in: event))
             return true

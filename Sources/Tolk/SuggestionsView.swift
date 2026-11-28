@@ -79,7 +79,7 @@ private struct SuggestionRow: View {
             }
             .buttonStyle(.plain)
             .focused($focusedControl, equals: .pick)
-            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [])
+            .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: []) : nil)
             .accessibilityIdentifier("suggestion-\(index)")
 
             if let onRefresh {

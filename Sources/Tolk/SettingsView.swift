@@ -11,7 +11,29 @@ enum SettingsTab: String, CaseIterable, Hashable {
 
 extension Notification.Name {
     static let selectSettingsTab = Notification.Name("tolk.selectSettingsTab")
+    fileprivate static let settingsWindowDidShow = Notification.Name("tolk.settingsWindowDidShow")
 }
+
+final class SettingsWindow: NSWindow {
+    func showSettings(inBackground: Bool) {
+        if inBackground {
+            orderFrontRegardless()
+        } else {
+            NSApp.activate()
+            makeKeyAndOrderFront(nil)
+        }
+        // A retained window can be reopened fully occluded without an occlusion-state change.
+        NotificationCenter.default.post(name: .settingsWindowDidShow, object: self)
+    }
+}
+
+#if DEBUG
+@MainActor enum SettingsActivityProbe {
+    static var onTrustCheck: (() -> Void)?
+    static var onUsageFetch: (() -> Void)?
+    static var usageNow: (() -> Date)?
+}
+#endif
 
 struct SettingsView: View {
     let app: AppState
@@ -37,45 +59,94 @@ private struct SettingsPages: NSViewRepresentable {
     let app: AppState
     let selection: SettingsTab
 
-    func makeNSView(context: Context) -> NSTabView {
-        let tabs = NSTabView()
+    func makeNSView(context: Context) -> SettingsTabView {
+        let tabs = SettingsTabView(app: app, selection: selection)
         tabs.tabViewType = .noTabsNoBorder
         tabs.drawsBackground = false
         tabs.setAccessibilityRole(.group)
         for tab in SettingsTab.allCases {
             let item = NSTabViewItem(identifier: tab.rawValue)
             item.label = tab.title
-            item.view = NSHostingView(rootView: SettingsPage(app: app, tab: tab))
+            item.view = NSHostingView(rootView: SettingsPage(app: app, tab: tab, active: false))
             tabs.addTabViewItem(item)
         }
         return tabs
     }
 
-    func updateNSView(_ tabs: NSTabView, context: Context) {
-        for item in tabs.tabViewItems {
-            if let host = item.view as? NSHostingView<SettingsPage>, host.rootView.app !== app {
-                host.rootView = SettingsPage(app: app, tab: host.rootView.tab)
+    func updateNSView(_ tabs: SettingsTabView, context: Context) {
+        tabs.update(app: app, selection: selection)
+    }
+}
+
+private final class SettingsTabView: NSTabView {
+    private var app: AppState
+    private var selection: SettingsTab
+
+    init(app: AppState, selection: SettingsTab) {
+        self.app = app
+        self.selection = selection
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("SettingsTabView is created in code") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        NotificationCenter.default.removeObserver(self)
+        super.viewWillMove(toWindow: newWindow)
+        guard let newWindow else { return }
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, .settingsWindowDidShow] {
+            NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: newWindow)
+        }
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: NSApp)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshPages()
+    }
+
+    func update(app: AppState, selection: SettingsTab) {
+        self.app = app
+        self.selection = selection
+        if selectedTabViewItem?.identifier as? String != selection.rawValue {
+            selectTabViewItem(withIdentifier: selection.rawValue)
+        }
+        if let page = selectedTabViewItem?.view { setAccessibilityChildren([page]) }
+        refreshPages()
+    }
+
+    @objc private func visibilityChanged(_ notification: Notification) {
+        refreshPages(closing: notification.name == NSWindow.willCloseNotification)
+    }
+
+    private func refreshPages(closing: Bool = false) {
+        let visible = !closing && window?.isVisible == true && window?.isMiniaturized == false && !NSApp.isHidden
+        for item in tabViewItems {
+            guard let host = item.view as? NSHostingView<SettingsPage> else { continue }
+            let page = host.rootView
+            let active = visible && selection == page.tab
+            if page.app !== app || page.active != active {
+                host.rootView = SettingsPage(app: app, tab: page.tab, active: active)
             }
         }
-        if tabs.selectedTabViewItem?.identifier as? String != selection.rawValue {
-            tabs.selectTabViewItem(withIdentifier: selection.rawValue)
-        }
-        // The visible picker owns navigation; don't expose a second, invisible tab strip.
-        if let page = tabs.selectedTabViewItem?.view { tabs.setAccessibilityChildren([page]) }
     }
 }
 
 private struct SettingsPage: View {
     let app: AppState
     let tab: SettingsTab
+    let active: Bool
 
     var body: some View {
         Group {
             switch tab {
             case .general: GeneralSettings(settings: app.settings)
             case .languages: LanguageSettings(settings: app.settings)
-            case .shortcuts: ShortcutSettings(settings: app.settings)
-            case .ai: AISettings(app: app)
+            case .shortcuts: ShortcutSettings(settings: app.settings, active: active)
+            case .ai: AISettings(app: app, active: active)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -194,7 +265,8 @@ private struct LanguageSettings: View {
 
 private struct ShortcutSettings: View {
     @Bindable var settings: AppSettings
-    @State private var trusted = SelectionService.isTrusted
+    let active: Bool
+    @State private var trusted = false
     @State private var conflict: String?
     @State private var pairConflict: String?
 
@@ -256,8 +328,29 @@ private struct ShortcutSettings: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { trusted = SelectionService.isTrusted }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in trusted = SelectionService.isTrusted }
+        .task(id: active) {
+            guard active, !Task.isCancelled else { return }
+            refreshTrust()
+        }
+        .task(id: active && !trusted) {
+            guard active, !trusted else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard !Task.isCancelled else { return }
+                refreshTrust()
+                if trusted { return }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if active { refreshTrust() }
+        }
+    }
+
+    private func refreshTrust() {
+        #if DEBUG
+        SettingsActivityProbe.onTrustCheck?()
+        #endif
+        trusted = SelectionService.isTrusted
     }
 
     private func pairTitle(_ index: Int) -> String {
@@ -345,6 +438,15 @@ struct ShortcutRecorderField: NSViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
+        isolated deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow !== window { stop() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
         private func refresh() {
             title = recording ? "Press keys…" : (combo?.displayString ?? "None")
         }
@@ -352,6 +454,10 @@ struct ShortcutRecorderField: NSViewRepresentable {
         @objc private func toggle() { recording ? stop() : start() }
 
         private func start() {
+            guard let window else { return }
+            let notifications = NotificationCenter.default
+            notifications.addObserver(self, selector: #selector(stop), name: NSWindow.didResignKeyNotification, object: window)
+            notifications.addObserver(self, selector: #selector(stop), name: NSWindow.willCloseNotification, object: window)
             recording = true
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self else { return event }
@@ -360,7 +466,11 @@ struct ShortcutRecorderField: NSViewRepresentable {
             }
         }
 
-        private func stop() {
+        @objc private func stop() {
+            guard recording else { return }
+            let notifications = NotificationCenter.default
+            notifications.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+            notifications.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             recording = false

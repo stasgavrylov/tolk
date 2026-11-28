@@ -268,7 +268,7 @@ public final class TranslatorModel {
     /// ⇧⌘S: swap languages, move the translation into the source and re-translate it. With Detect,
     /// the old target becomes the explicit source (it is known, and short text detects poorly).
     public func swap() {
-        guard let src = effectiveSource ?? settings.quickPairs.first(where: { $0.target == targetLanguage })?.source
+        guard let src = effectiveSource ?? settings.activeQuickPairs.first(where: { $0.target == targetLanguage })?.source
         else { return }
         commitHistory()
         cancelInFlight()
@@ -285,8 +285,7 @@ public final class TranslatorModel {
     }
 
     public func applyQuickPair(_ index: Int) {
-        guard settings.quickPairs.indices.contains(index) else { return }
-        let pair = settings.quickPairs[index]
+        guard let pair = settings.quickPair(at: index) else { return }
         adjustingLanguages = true
         sourceLanguage = pair.source
         targetLanguage = pair.target
@@ -412,10 +411,10 @@ public final class TranslatorModel {
         scheduleHistory(candidate)
     }
 
-    /// Waits for the current translation (tests and the replace-in-place hotkey).
+    /// Waits for the current translation or until the waiting task is cancelled.
     public func waitUntilIdle() async {
-        while isTranslating || isSmoothing || debounceTask != nil {
-            try? await Task.sleep(for: .milliseconds(20))
+        while !Task.isCancelled && (isTranslating || isSmoothing || debounceTask != nil) {
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
         }
     }
 
@@ -430,19 +429,24 @@ public final class TranslatorModel {
         suggestions = .loading(pane: pane, selection: phrase)
         let source = settings.language(src), target = settings.language(targetLanguage)
         let request: LLMRequest
-        switch pane {
-        case .translation:
-            request = LLMRequest(
-                model: settings.suggestionsModel,
-                instructions: Prompts.alternatives(source: source, target: target, tone: tone),
-                input: Prompts.alternativesInput(sourceText: sourceText, translation: translation, selection: phrase),
-                format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
-        case .source:
-            request = LLMRequest(
-                model: settings.suggestionsModel,
-                instructions: Prompts.idioms(source: source, target: target, tone: tone),
-                input: Prompts.idiomsInput(sourceText: sourceText, selection: phrase),
-                format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
+        do {
+            switch pane {
+            case .translation:
+                request = LLMRequest(
+                    model: settings.suggestionsModel,
+                    instructions: Prompts.alternatives(source: source, target: target, tone: tone),
+                    input: try Prompts.alternativesInput(sourceText: sourceText, translation: translation, selection: phrase),
+                    format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
+            case .source:
+                request = LLMRequest(
+                    model: settings.suggestionsModel,
+                    instructions: Prompts.idioms(source: source, target: target, tone: tone),
+                    input: try Prompts.idiomsInput(sourceText: sourceText, selection: phrase),
+                    format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
+            }
+        } catch {
+            suggestions = .failed(pane: pane, selection: phrase, message: error.localizedDescription)
+            return
         }
         let provider = self.provider
         suggestionTask = Task { [weak self] in
@@ -540,20 +544,24 @@ public final class TranslatorModel {
     /// Replaces the selected phrase in the translation, then re-smooths the sentence around it.
     public func applySuggestion(_ suggestion: PhraseSuggestion, range: NSRange) {
         guard let src = effectiveSource,
-              let (plain, marked) = TextReplacement.replace(in: translation, range: range, with: suggestion.text)
+              let edit = TextReplacement.replace(in: translation, range: range, with: suggestion.text)
         else { return }
         registerUndo(snapshot(), named: "Replace Phrase")
         dismissSuggestions()
         let source = settings.language(src), target = settings.language(targetLanguage)
-        let request = LLMRequest(
-            model: settings.liveModel,
-            instructions: Prompts.smoothing(source: source, target: target),
-            input: Prompts.smoothingInput(sourceText: sourceText, markedTranslation: marked))
-        translation = plain
+        translation = edit.plain
         translationIsPartial = false
         translationRevision += 1
-        runSmoothing(SmoothingContext(request: request, sourceText: sourceText,
-                                      source: source.code, target: target.code, tone: tone))
+        do {
+            let request = LLMRequest(
+                model: settings.liveModel,
+                instructions: Prompts.smoothing(source: source, target: target),
+                input: try Prompts.smoothingInput(sourceText: sourceText, edit: edit))
+            runSmoothing(SmoothingContext(request: request, sourceText: sourceText,
+                                          source: source.code, target: target.code, tone: tone))
+        } catch {
+            recordFailure(error, operation: .smoothing)
+        }
     }
 
     private struct SmoothingContext {
@@ -577,8 +585,7 @@ public final class TranslatorModel {
                 guard let self, self.generation == gen else { return }
                 self.isSmoothing = false
                 self.smoothingRetry = nil
-                let final = smoothed.isEmpty ? self.translation
-                    : smoothed.replacingOccurrences(of: "⟦", with: "").replacingOccurrences(of: "⟧", with: "")
+                let final = smoothed.isEmpty ? self.translation : smoothed
                 if final != self.translation {
                     self.translation = final
                     self.translationRevision += 1

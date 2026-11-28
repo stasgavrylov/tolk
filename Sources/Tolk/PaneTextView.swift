@@ -11,7 +11,7 @@ final class PaneTextView: NSTextView {
     override var acceptsFirstResponder: Bool { interactionEnabled && super.acceptsFirstResponder }
     /// Called after a mouse gesture (drag, double/triple click, shift-click) leaves a selection.
     var onMouseSelection: ((PaneTextView) -> Void)?
-    var placeholder: String = "" { didSet { needsDisplay = true } }
+    var placeholder: String = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
 
     override func mouseDown(with event: NSEvent) {
         let before = selectedRange()
@@ -27,6 +27,25 @@ final class PaneTextView: NSTextView {
         let r = selectedRange()
         guard r.length > 0, NSMaxRange(r) <= (string as NSString).length else { return "" }
         return (string as NSString).substring(with: r)
+    }
+
+    func displayModelText(_ text: String, appendingStream: Bool) {
+        let previous = string
+        guard !previous.utf16.elementsEqual(text.utf16) else { return }
+        let selection = selectedRange()
+        if appendingStream, let storage = textStorage, storage.length > 0,
+           text.utf16.starts(with: previous.utf16) {
+            // Work in UTF-16: a later chunk may extend the previous grapheme.
+            let suffix = (text as NSString).substring(from: storage.length)
+            let selections = selectedRanges
+            storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: suffix)
+            selectedRanges = selections
+            return
+        }
+        string = text
+        let length = (text as NSString).length
+        setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
+        needsDisplay = true
     }
 
     /// Screen-independent rect of the selection in this view's coordinates.
@@ -86,6 +105,7 @@ struct PaneEditor: NSViewRepresentable {
     let text: String
     var editable = true
     var interactionEnabled = true
+    var stream: (revision: Int, isStreaming: Bool)?
     let undoManager: UndoManager
     var placeholder = ""
     var fontSize: CGFloat = 20
@@ -141,6 +161,7 @@ struct PaneEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let previous = context.coordinator.parent
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? PaneTextView else { return }
         tv.onMouseSelection = onMouseSelection
@@ -148,15 +169,13 @@ struct PaneEditor: NSViewRepresentable {
         tv.interactionEnabled = interactionEnabled
         tv.isEditable = editable && interactionEnabled
         tv.isSelectable = interactionEnabled
-        tv.placeholder = placeholder
-        tv.setAccessibilityHelp(placeholder)
-        if tv.string != text {
-            let selection = tv.selectedRange()
-            tv.string = text
-            let length = (text as NSString).length
-            tv.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
-            tv.needsDisplay = true
+        if tv.placeholder != placeholder {
+            tv.placeholder = placeholder
+            tv.setAccessibilityHelp(placeholder)
         }
+        // SwiftUI may deliver the last chunk and the end of streaming in one update.
+        let canAppend = previous.stream?.isStreaming == true && previous.stream?.revision == stream?.revision
+        tv.displayModelText(text, appendingStream: canAppend)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

@@ -31,6 +31,125 @@ import TolkTestSupport
                         provider: provider, history: try HistoryStore(inMemory: true), usage: usage)
     }
 
+    @Test func selectionGuardRejectsAnActualAppKitSecureField() async throws {
+        _ = Self.application
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "Synthetic secure field \(UUID())"
+        let field = NSSecureTextField(frame: NSRect(x: 10, y: 20, width: 260, height: 24))
+        field.setAccessibilityIdentifier("synthetic-secure-field")
+        window.contentView?.addSubview(field)
+        window.orderBack(nil)
+        defer { window.close() }
+        let title = window.title
+        let subrole = await Task.detached { () -> String? in
+            func get(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+                var result: CFTypeRef?
+                return AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success ? result : nil
+            }
+            let app = AXUIElementCreateApplication(getpid())
+            let windows = get(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+            guard let window = windows.first(where: { get($0, kAXTitleAttribute) as? String == title }),
+                  let children = get(window, kAXChildrenAttribute) as? [AXUIElement],
+                  let field = children.first(where: { get($0, kAXIdentifierAttribute) as? String == "synthetic-secure-field" })
+            else { return nil }
+            return get(field, kAXSubroleAttribute) as? String
+        }.value
+        let observed = try #require(subrole)
+        #expect(observed == kAXSecureTextFieldSubrole)
+        let placeholder = AXUIElementCreateApplication(getpid())
+        #expect(SelectionService.focusedSelectionElement(focused: { placeholder }, subrole: { _ in observed }) == nil)
+    }
+
+    @Test func historyShowMoreLoadsTheNextPageOfResults() async throws {
+        let app = try await makeApp()
+        let store = try #require(app.history)
+        for n in 0...100 {
+            store.context.insert(HistoryEntry(sourceText: "History row \(n)", translation: "Translation \(n)",
+                                             sourceLanguage: "en", targetLanguage: "nl", tone: .auto,
+                                             createdAt: Date(timeIntervalSince1970: Double(n))))
+        }
+        try store.context.save()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 440),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: HistoryView(app: app))
+        window.orderBack(nil)
+        defer { window.close() }
+        func table(in view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first
+        }
+        let root = try #require(window.contentView)
+        try #require(await eventually { elementIfPresent("historyShowMore", in: window) != nil })
+        let button = try element("historyShowMore", in: window)
+        try #require(table(in: root)?.numberOfRows == 100)
+        #expect(try press(button))
+        try #require(await eventually { table(in: root)?.numberOfRows == 101 })
+        #expect(await eventually { elementIfPresent("historyShowMore", in: window) == nil })
+    }
+
+    @Test func hostedEditorKeepsSelectionWhenFinalChunkAndCompletionArriveTogether() async throws {
+        _ = Self.application
+        let registry = PaneRegistry()
+        let undo = UndoManager()
+        var userChanges: [String] = []
+        func editor(_ text: String, revision: Int, streaming: Bool) -> PaneEditor {
+            PaneEditor(pane: .translation, text: text, stream: (revision, streaming), undoManager: undo,
+                       registry: registry, onChange: { userChanges.append($0) })
+        }
+        let host = NSHostingController(rootView: editor("First words", revision: 1, streaming: true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.orderBack(nil)
+        defer { window.close() }
+        try #require(await eventually { registry.translation?.string == "First words" })
+        let native = try #require(registry.translation)
+        let selection = NSRange(location: 0, length: 5)
+        native.setSelectedRange(selection)
+        host.rootView = editor("First words and final chunk", revision: 1, streaming: false)
+        try #require(await eventually { native.string == "First words and final chunk" })
+        #expect(registry.translation === native)
+        #expect(native.selectedRange() == selection)
+        host.rootView = editor("Next result", revision: 2, streaming: false)
+        try #require(await eventually { native.string == "Next result" })
+        #expect(native.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(userChanges.isEmpty)
+        #expect(!undo.canUndo)
+    }
+
+    @Test func streamingAppendPreservesExistingSelectionButReplacementClampsIt() {
+        let editor = PaneTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 300))
+        editor.string = "Hello 👍"
+        editor.setSelectedRange(NSRange(location: 1, length: 3))
+        editor.displayModelText("Hello 👍🏽 world", appendingStream: true)
+        #expect(editor.string == "Hello 👍🏽 world")
+        #expect(editor.selectedRange() == NSRange(location: 1, length: 3))
+        editor.displayModelText("X", appendingStream: true)
+        #expect(editor.string == "X")
+        #expect(editor.selectedRange() == NSRange(location: 1, length: 0))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TOLK_BENCH_EDITOR"] == "1"))
+    func streamingEditorBenchmark() throws {
+        let editor = PaneTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 300))
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        let chunk = "A fixed native streaming fixture. "
+        var output = ""
+        let elapsed = ContinuousClock().measure {
+            for _ in 0..<500 {
+                output += chunk
+                editor.displayModelText(output, appendingStream: true)
+                layout.ensureLayout(for: container)
+            }
+        }
+        #expect(editor.string == output)
+        print("Native editor: 500 stepped updates in \(elapsed)")
+    }
+
     @Test func textEditorsUseTheSameUndoHistoryAsHistoryRestoreAndPhraseReplacement() async throws {
         let app = try await makeApp()
         let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
@@ -410,6 +529,81 @@ import TolkTestSupport
         try capture(controller.window, named: "finder-light-720-session-expired")
     }
 
+    #if DEBUG
+    @Test func visibleAISettingsRollsTodayOverWithoutAUsageWrite() async throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let dayOne = Date(timeIntervalSince1970: 1_700_000_000)
+        let dayTwo = try #require(calendar.date(byAdding: .day, value: 1, to: dayOne))
+        let usage = try UsageStore(inMemory: true, calendar: calendar)
+        let app = try await makeApp(usage: usage)
+        usage.record(UsageObservation(model: "synthetic", report: .reported(try TokenUsage(inputTokens: 7, outputTokens: 3)),
+                                      finishedAt: dayOne))
+        var now = dayOne
+        SettingsActivityProbe.usageNow = { now }
+        let previousTab = SettingsTab.requested
+        SettingsTab.requested = .ai
+        let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 620),
+                                    styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.close()
+            SettingsTab.requested = previousTab
+            SettingsActivityProbe.usageNow = nil
+        }
+        window.contentViewController = NSHostingController(rootView: SettingsView(app: app))
+        window.showSettings(inBackground: true)
+        try #require(await eventually { elementIfPresent("usage-total", in: window) != nil })
+        let revision = usage.revision
+        now = dayTwo
+        await Task.detached { NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil) }.value
+        try #require(await eventually { elementIfPresent("usage-empty", in: window) != nil })
+        #expect(elementIfPresent("usage-total", in: window) == nil)
+        #expect(usage.revision == revision)
+    }
+
+    @Test func closedSettingsDoesNotRepeatTrustChecksOrUsageFetches() async throws {
+        let app = try await makeApp(usage: UsageStore(inMemory: true))
+        let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let previousTab = SettingsTab.requested
+        SettingsTab.requested = .shortcuts
+        var trust = 0, usage = 0
+        SettingsActivityProbe.onTrustCheck = { trust += 1 }
+        SettingsActivityProbe.onUsageFetch = { usage += 1 }
+        defer {
+            SettingsActivityProbe.onTrustCheck = nil
+            SettingsActivityProbe.onUsageFetch = nil
+            SettingsTab.requested = previousTab
+            window.close()
+        }
+        window.contentViewController = NSHostingController(rootView: SettingsView(app: app))
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(300))
+        NotificationCenter.default.post(name: .selectSettingsTab, object: SettingsTab.ai)
+        #expect(await eventually { usage > 0 })
+        window.close()
+        try await Task.sleep(for: .milliseconds(250))
+        trust = 0
+        usage = 0
+        try await Task.sleep(for: .milliseconds(2300))
+        print("Closed retained Settings (2.3 s): \(trust) trust polls, \(usage) usage fetches")
+        #expect(trust == 0)
+        #expect(usage == 0)
+
+        window.showSettings(inBackground: true)
+        #expect(await eventually { usage > 0 })
+        #expect(trust == 0, "The Shortcuts page is inactive")
+        NotificationCenter.default.post(name: .selectSettingsTab, object: SettingsTab.shortcuts)
+        #expect(await eventually { trust > 0 })
+        usage = 0
+        try await Task.sleep(for: .milliseconds(100))
+        app.usage?.record(UsageObservation(model: "synthetic", report: .notReported))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(usage == 0, "A usage update must not fetch a summary on the inactive AI page")
+    }
+    #endif
+
     @Test(arguments: ["light", "dark"])
     func aiSettingsRouteToAccountModelsAndLiveUsageWithoutInventingMissingCounts(appearance: String) async throws {
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -539,6 +733,62 @@ import TolkTestSupport
         #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmost)
     }
 
+    @Test(arguments: ["resign", "close", "tab change", "detach"])
+    func shortcutRecordingEndsWhenItsWindowOrViewIsNoLongerActive(exit: String) throws {
+        _ = Self.application
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let tabs = NSTabView(frame: window.contentView!.bounds)
+        let shortcuts = NSTabViewItem(identifier: "shortcuts")
+        let general = NSTabViewItem(identifier: "general")
+        let button = ShortcutRecorderField.RecorderButton()
+        shortcuts.view = NSView()
+        shortcuts.view?.addSubview(button)
+        general.view = NSView()
+        tabs.addTabViewItem(shortcuts)
+        tabs.addTabViewItem(general)
+        window.contentView = tabs
+        tabs.selectTabViewItem(shortcuts)
+        try #require(button.window === window)
+        button.performClick(nil)
+        try #require(button.recording)
+
+        switch exit {
+        case "resign": NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        case "close": window.close()
+        case "tab change": tabs.selectTabViewItem(general)
+        default: button.removeFromSuperview()
+        }
+        #expect(!button.recording)
+    }
+
+    @Test func suggestionPopoverCanPickRowsBeyondSingleDigitShortcuts() async throws {
+        let provider = ControlledProvider()
+        let app = try await makeApp(provider: provider)
+        app.translator.load(text: "Усе заспокоїлося.", source: .language("uk"), target: "en",
+                            translation: "Everything has calmed down.")
+        app.translator.requestSuggestions(pane: .translation, selection: "Everything has calmed down.")
+        try #require(await eventually { provider.requests.count == 1 })
+        let suggestions = (1...10).map { ["text": "Alternative \($0)", "note": "", "back": ""] }
+        let reply = try JSONEncoder().encode(["suggestions": suggestions])
+        provider.finish(0, text: String(decoding: reply, as: UTF8.self))
+        try #require(await eventually { if case .loaded = app.translator.suggestions { true } else { false } })
+
+        var picked: PhraseSuggestion?
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: SuggestionsView(
+            translator: app.translator, onPick: { picked = $0 }, onClose: {}))
+        defer { window.close() }
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(try press(element("suggestion-9", in: window)))
+        #expect(picked?.text == "Alternative 10")
+    }
+
     @Test func closingALoadedPopoverCancelsItsPendingRowRefresh() async throws {
         let (app, provider) = try await makeAlternativesApp()
         let presenter = SuggestionPresenter(translator: app.translator)
@@ -594,8 +844,12 @@ import TolkTestSupport
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
+    private func elementIfPresent(_ identifier: String, in window: NSWindow) -> NSObject? {
+        descendants(window).first { attribute("accessibilityIdentifier", of: $0) as? String == identifier }
+    }
+
     private func element(_ identifier: String, in window: NSWindow) throws -> NSObject {
-        try #require(descendants(window).first { attribute("accessibilityIdentifier", of: $0) as? String == identifier },
+        try #require(elementIfPresent(identifier, in: window),
                      "Missing accessible control: \(identifier)")
     }
 

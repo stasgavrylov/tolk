@@ -61,10 +61,19 @@ public enum HistoryPolicy {
     ///   - match: an entry (any age) with the same trimmed source text and target language.
     public static func decide(_ candidate: HistoryCandidate, latest: HistoryEntry?, match: HistoryEntry? = nil,
                               now: Date = Date()) -> HistoryDecision {
+        guard let source = recordableSource(candidate) else { return .skip }
+        return decideRecordable(candidate, source: source, latest: latest, match: match, now: now)
+    }
+
+    static func recordableSource(_ candidate: HistoryCandidate) -> String? {
         let source = candidate.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         let translation = candidate.translation.trimmingCharacters(in: .whitespacesAndNewlines)
         // An echo (text already in the target language) is not a translation worth keeping.
-        guard !source.isEmpty, !translation.isEmpty, source != translation else { return .skip }
+        return source.isEmpty || translation.isEmpty || source == translation ? nil : source
+    }
+
+    static func decideRecordable(_ candidate: HistoryCandidate, source: String, latest: HistoryEntry?,
+                                 match: HistoryEntry?, now: Date) -> HistoryDecision {
         if let match {
             let unchanged = match.translation == candidate.translation && match.toneRaw == candidate.tone.rawValue
             return unchanged && match === latest ? .skip : .updateMatch
@@ -90,21 +99,23 @@ public enum HistoryPolicy {
 
 @MainActor
 public final class HistoryStore {
+    private enum QueryError: Error { case invalidLimit }
+
     public let container: ModelContainer
     public var context: ModelContext { container.mainContext }
 
-    public init(inMemory: Bool = false, fileName: String = "History.store") throws {
-        let config = inMemory
-            ? ModelConfiguration(isStoredInMemoryOnly: true)
-            : ModelConfiguration(url: Self.storeURL(fileName))
-        container = try ModelContainer(for: HistoryEntry.self, configurations: config)
+    public convenience init(inMemory: Bool = false, fileName: String = "History.store") throws {
+        try self.init(url: inMemory ? nil : PrivateStoreFiles.defaultURL(fileName))
     }
 
-    static func storeURL(_ fileName: String) -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Tolk", isDirectory: true)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base.appendingPathComponent(fileName)
+    init(url: URL?) throws {
+        if let url {
+            container = try PrivateStoreFiles.openSQLiteStore(at: url) {
+                try ModelContainer(for: HistoryEntry.self, configurations: ModelConfiguration(url: url, cloudKitDatabase: .none))
+            }
+        } else {
+            container = try ModelContainer(for: HistoryEntry.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        }
     }
 
     public func latest() throws -> HistoryEntry? {
@@ -113,9 +124,7 @@ public final class HistoryStore {
         return try context.fetch(d).first
     }
 
-    func match(for candidate: HistoryCandidate) throws -> HistoryEntry? {
-        let target = candidate.targetLanguage
-        let source = candidate.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func match(source: String, target: String) throws -> HistoryEntry? {
         // Narrow in the store by target, compare trimmed text here (predicates cannot trim).
         let sameTarget = try context.fetch(FetchDescriptor<HistoryEntry>(
             predicate: #Predicate { $0.targetLanguage == target && $0.sourceText.contains(source) },
@@ -125,9 +134,10 @@ public final class HistoryStore {
 
     @discardableResult
     public func record(_ candidate: HistoryCandidate, now: Date = Date()) throws -> HistoryDecision {
+        guard let source = HistoryPolicy.recordableSource(candidate) else { return .skip }
         let latest = try latest()
-        let match = try match(for: candidate)
-        let decision = HistoryPolicy.decide(candidate, latest: latest, match: match, now: now)
+        let match = try match(source: source, target: candidate.targetLanguage)
+        let decision = HistoryPolicy.decideRecordable(candidate, source: source, latest: latest, match: match, now: now)
         let existing: HistoryEntry?
         switch decision {
         case .skip: return .skip
@@ -151,7 +161,8 @@ public final class HistoryStore {
         return decision
     }
 
-    public func entries(matching query: String = "", starredOnly: Bool = false) throws -> [HistoryEntry] {
+    public func entries(matching query: String = "", starredOnly: Bool = false, limit: Int? = nil) throws -> [HistoryEntry] {
+        if let limit, limit <= 0 { throw QueryError.invalidLimit }
         let q = query.trimmingCharacters(in: .whitespaces)
         let predicate: Predicate<HistoryEntry>
         switch (q.isEmpty, starredOnly) {
@@ -164,7 +175,9 @@ public final class HistoryStore {
                 $0.starred && ($0.sourceText.localizedStandardContains(q) || $0.translation.localizedStandardContains(q))
             }
         }
-        return try context.fetch(FetchDescriptor(predicate: predicate, sortBy: [SortDescriptor(\.createdAt, order: .reverse)]))
+        var descriptor = FetchDescriptor(predicate: predicate, sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        descriptor.fetchLimit = limit
+        return try context.fetch(descriptor)
     }
 
     public func delete(_ entry: HistoryEntry) throws {

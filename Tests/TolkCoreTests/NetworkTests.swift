@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 import TolkTestSupport
 @testable import TolkCore
@@ -7,7 +8,7 @@ struct FixedCredentials: CodexCredentialSource {
     var first = CodexAuth(accessToken: "tok1", accountId: "acct")
     var second: CodexAuth? = CodexAuth(accessToken: "tok2", accountId: "acct")
     func currentAuth() async throws -> CodexAuth { first }
-    func authAfterUnauthorized() async throws -> CodexAuth {
+    func authAfterUnauthorized(rejected: CodexAuth) async throws -> CodexAuth {
         guard let second else { throw LLMError.unauthorized }
         return second
     }
@@ -20,6 +21,13 @@ struct FixedCredentials: CodexCredentialSource {
 
     func client(_ creds: FixedCredentials = FixedCredentials()) -> CodexClient {
         CodexClient(credentials: creds, session: StubURLProtocol.session())
+    }
+
+    @Test func defaultCodexTransportDoesNotStoreCookiesOrCacheResponses() {
+        let config = CodexClient(credentials: FixedCredentials()).session.configuration
+        #expect(config.httpCookieStorage == nil)
+        #expect(!config.httpShouldSetCookies)
+        #expect(config.urlCache == nil)
     }
 
     @Test func streamsDeltasAndSendsCodexHeaders() async throws {
@@ -47,6 +55,29 @@ struct FixedCredentials: CodexCredentialSource {
         #expect(body["input"] == [["role": "user", "content": [["type": "input_text", "text": "hello"]]]])
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TOLK_BENCH_SSE"] == "1"))
+    func streamingBenchmark() async throws {
+        let delta = #"{"type":"response.output_text.delta","delta":"hello world"}"#
+        let payload = sse(Array(repeating: delta, count: 10_000) + [#"{"type":"response.completed"}"#])
+        StubURLProtocol.handler = { _ in .init(status: 200, body: payload) }
+        let instance = client()
+        let clock = ContinuousClock()
+        let start = clock.now
+        for _ in 0..<5 {
+            let output = try await instance.complete(request)
+            #expect(output == String(repeating: "hello world", count: 10_000))
+        }
+        print("SSE benchmark: 5 × \(payload.count) bytes in \(start.duration(to: clock.now))")
+    }
+
+    @Test func rejectsOversizedStreamLineInsteadOfContinuing() async {
+        let payload = Data((":" + String(repeating: "x", count: 1_048_576) + "\n\ndata: [DONE]\n\n").utf8)
+        StubURLProtocol.handler = { _ in .init(status: 200, body: payload) }
+        await #expect(throws: LLMError.invalidResponse("stream line exceeded size limit")) {
+            _ = try await client().complete(request)
+        }
+    }
+
     @Test func structuredFormatIsSentAsStrictJSONSchema() throws {
         let req = LLMRequest(model: .liveDefault, instructions: "i", input: "x",
                              format: StructuredFormat(name: "s", schema: ["type": "object"]))
@@ -65,7 +96,10 @@ struct FixedCredentials: CodexCredentialSource {
         }
         let out = try await client().complete(request)
         #expect(out == "ok")
-        #expect(StubURLProtocol.received.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer tok1", "Bearer tok2"])
+        let requests = StubURLProtocol.received
+        #expect(requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer tok1", "Bearer tok2"])
+        #expect(requests.first?.httpBody != nil)
+        #expect(requests.first?.httpBody == requests.last?.httpBody)
     }
 
     @Test func usageLimitHTTPErrorIsTyped() async {
@@ -225,6 +259,11 @@ struct FixedCredentials: CodexCredentialSource {
         #expect(r.state == state)
     }
 
+    @Test func pastedRedirectURLRequiresState() {
+        let input = "http://localhost:1455/auth/callback?code=synthetic"
+        #expect(CodexOAuth.parseAuthorizationInput(input).code == nil)
+    }
+
     @Test func tokenResponseYieldsAccountIdAndExpiry() throws {
         let access = fakeJWT(#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acc-9"}}"#)
         let id = fakeJWT(#"{"email":"me@example.com"}"#)
@@ -235,6 +274,13 @@ struct FixedCredentials: CodexCredentialSource {
         #expect(c.email == "me@example.com")
         #expect(c.refreshToken == "r1")
         #expect(c.expiresAt == Date(timeIntervalSince1970: 3700))
+    }
+
+    @Test(arguments: [0, -1])
+    func nonPositiveTokenLifetimesAreRejected(lifetime: Int) {
+        let access = fakeJWT(#"{"https://api.openai.com/auth":{"chatgpt_account_id":"a"}}"#)
+        let json = #"{"access_token":"\#(access)","refresh_token":"r","expires_in":\#(lifetime)}"#
+        #expect(throws: LLMError.self) { try CodexOAuth.parseTokenResponse(Data(json.utf8)) }
     }
 
     @Test func tokenWithoutAccountIsRejected() {
@@ -294,6 +340,67 @@ struct FixedCredentials: CodexCredentialSource {
         #expect(try store.load()?.email == "e")
     }
 
+    @Test(arguments: [false, true])
+    func anInFlightRefreshCannotOutliveASessionChange(signOut: Bool) async throws {
+        let original = creds("old", expires: 100)
+        let store = InMemoryCredentialStore(original)
+        let rotation = creds("rotated-old", expires: 10_000)
+        let (started, startedSignal) = AsyncStream<Void>.makeStream()
+        let (resume, resumeSignal) = AsyncStream<Void>.makeStream()
+        let manager = AuthManager(store: store, refresher: { _ in
+            startedSignal.yield(())
+            // Model a transport that returns a response even after cancellation.
+            var gate = resume.makeAsyncIterator()
+            _ = await gate.next()
+            return rotation
+        }, now: { Date(timeIntervalSince1970: 0) })
+        let pending = Task { try await manager.currentAuth() }
+        var ready = started.makeAsyncIterator()
+        _ = await ready.next()
+        let replacement = OAuthCredentials(accessToken: "new", refreshToken: "r-new", expiresAt: .distantFuture, accountId: "other-account")
+        if signOut { try await manager.signOut() }
+        else { try await manager.signIn(replacement) }
+        resumeSignal.finish()
+
+        do {
+            _ = try await pending.value
+            Issue.record("A stale auth request unexpectedly succeeded")
+        } catch {
+            #expect(!(error is CancellationError), "A session change must reach the caller's failure UI")
+            #expect(error.localizedDescription.contains("account changed"))
+        }
+        #expect(try store.load() == (signOut ? nil : replacement))
+    }
+
+    @Test func lateUnauthorizedForARotatedTokenReusesTheCurrentToken() async throws {
+        let store = InMemoryCredentialStore(creds("old", expires: 10_000))
+        let rotation = creds("rotated", expires: 10_000)
+        let calls = Counter()
+        let manager = AuthManager(store: store, refresher: { _ in
+            await calls.increment()
+            return rotation
+        }, now: { Date(timeIntervalSince1970: 0) })
+        let rejected = try await manager.currentAuth()
+        #expect(try await manager.authAfterUnauthorized(rejected: rejected).accessToken == "rotated")
+        #expect(try await manager.authAfterUnauthorized(rejected: rejected).accessToken == "rotated")
+        #expect(await calls.value == 1)
+    }
+
+    @Test func unauthorizedFromAnotherAccountDoesNotRetryUnderTheCurrentAccount() async throws {
+        let rotation = creds("rotated", expires: 10_000)
+        let manager = AuthManager(store: InMemoryCredentialStore(rotation), refresher: { _ in
+            Issue.record("A rejected request from a different account must not start a refresh")
+            return rotation
+        }, now: { Date(timeIntervalSince1970: 0) })
+        do {
+            _ = try await manager.authAfterUnauthorized(rejected: CodexAuth(accessToken: "previous", accountId: "different"))
+            Issue.record("A stale auth request unexpectedly succeeded")
+        } catch {
+            #expect(!(error is CancellationError))
+            #expect(error.localizedDescription.contains("account changed"))
+        }
+    }
+
     @Test func signedOutThrowsNotSignedIn() async {
         let m = AuthManager(store: InMemoryCredentialStore())
         await #expect(throws: LLMError.notSignedIn) { _ = try await m.currentAuth() }
@@ -306,18 +413,18 @@ actor Counter {
 }
 
 @Suite struct OAuthCallbackRoutingTests {
-    let server = try! OAuthCallbackServer(state: "good", port: 0)
+    let server = try! OAuthCallbackServer(state: "good")
 
     @Test func acceptsCodeWithMatchingState() throws {
-        let (status, _, result) = server.route("GET /auth/callback?code=xyz&state=good HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        let (status, _, result) = server.route("GET /auth/callback?code=xyz&state=good HTTP/1.1\r\nHost: localhost:1455\r\n\r\n")
         #expect(status == "200 OK")
         #expect(try result?.get() == "xyz")
     }
 
     @Test func rejectsWrongStateAndUnknownPaths() {
-        let (status, _, result) = server.route("GET /auth/callback?code=xyz&state=bad HTTP/1.1\r\n\r\n")
+        let (status, _, result) = server.route("GET /auth/callback?code=xyz&state=bad HTTP/1.1\r\nHost: localhost:1455\r\n\r\n")
         #expect(status.hasPrefix("400"))
-        #expect(throws: (any Error).self) { try result?.get() }
+        #expect(result == nil, "An invalid callback must not complete the sign-in attempt")
         #expect(server.route("GET /favicon.ico HTTP/1.1\r\n\r\n").2 == nil)
     }
 
@@ -328,9 +435,36 @@ actor Counter {
         try await s.start()
         async let code = s.waitForCode()
         let (data, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/auth/callback?code=abc&state=\(state)")!)
-        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        let http = try #require(response as? HTTPURLResponse)
+        #expect(http.statusCode == 200)
+        #expect(http.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+        #expect(http.value(forHTTPHeaderField: "Referrer-Policy") == "no-referrer")
+        #expect(http.value(forHTTPHeaderField: "X-Content-Type-Options") == "nosniff")
+        #expect(http.value(forHTTPHeaderField: "Content-Security-Policy")?.contains("default-src 'none'") == true)
         #expect(String(decoding: data, as: UTF8.self).contains("Signed in"))
         #expect(try await code == "abc")
+    }
+
+    @Test func receivesAValidCallbackWithFragmentedHeaders() async throws {
+        let port: UInt16 = 18_458
+        let server = try OAuthCallbackServer(state: "synthetic", port: port)
+        try await server.start()
+        defer { server.stop() }
+        let connection = NWConnection(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port)), using: .tcp)
+        connection.start(queue: .global())
+        defer { connection.cancel() }
+        let received = await outcome {
+            for fragment in ["GET /auth/callback?code=example&state=synthetic HTTP/1.1\r\n", "Host: localhost:\(port)\r\n", "\r\n"] {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    connection.send(content: Data(fragment.utf8), completion: .contentProcessed { error in
+                        if let error { cont.resume(throwing: error) } else { cont.resume() }
+                    })
+                }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            return try await server.waitForCode()
+        }
+        #expect(try #require(received).get() == "example")
     }
 
     /// Runs `op` detached and polls for its result, so a stranded continuation fails the test instead of hanging it.

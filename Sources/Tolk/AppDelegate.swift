@@ -10,6 +10,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     let finderRegistry = PaneRegistry()
     let presenter: SuggestionPresenter
     private let app: AppState
+    private var activationTask: Task<Void, Never>?
     private var undoManager: UndoManager {
         app.screen == .translation ? app.translator.undoManager : app.finder.undoManager
     }
@@ -41,15 +42,23 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { undoManager }
+    func windowWillClose(_ notification: Notification) { cancelPendingActivation() }
+
+    func cancelPendingActivation() {
+        activationTask?.cancel()
+        activationTask = nil
+    }
 
     var isVisible: Bool { window.isVisible && NSApp.isActive && window.isKeyWindow }
 
     func show() {
+        #if DEBUG
         if DevAutomation.background {
             // Dev checks run while the user works: never steal focus.
             window.orderFrontRegardless()
             return
         }
+        #endif
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         activeRegistry.focusEditor()
@@ -59,14 +68,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// macOS 14+ activation is cooperative: it is refused when the trigger was not input to Tolk
     /// (the \u{2318}C\u{2318}C monitor observes another app's keystrokes). Escalate only if that happened.
     private func ensureActivated() {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(150))
-            guard window.isVisible, !NSApp.isActive else { return }
+        cancelPendingActivation()
+        activationTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let window = self?.window, !Task.isCancelled, window.isVisible, !NSApp.isActive else { return }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             _ = try? await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
-            try? await Task.sleep(for: .milliseconds(150))
-            guard window.isVisible, !NSApp.isActive else { return }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard !Task.isCancelled, window.isVisible, !NSApp.isActive else { return }
             // Deprecated, but the only remaining way once cooperative and LaunchServices activation were refused.
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
@@ -74,11 +84,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func toggle() {
+        cancelPendingActivation()
+        #if DEBUG
         if DevAutomation.background {
             // Never hide/activate while dev checks run in the background; just flip visibility.
             if window.isVisible { window.orderOut(nil) } else { show() }
             return
         }
+        #endif
         if isVisible { NSApp.hide(nil) } else { show() }
     }
 }
@@ -88,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     let app: AppState
     private(set) var main: MainWindowController!
     private var hotkeys: GlobalHotkeyController!
-    private var settingsWindow: NSWindow?
+    private var settingsWindow: SettingsWindow?
     private var statusItem: NSStatusItem?
     private var actionItems: [InAppAction: NSMenuItem] = [:]
 
@@ -107,7 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         observeSettings()
         applyActivationPolicy()
         main.show()
+        #if DEBUG
         if AppState.usesDevCredentials { DevAutomation.install(delegate: self) }
+        #endif
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -117,6 +132,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationWillHide(_ notification: Notification) {
+        main?.cancelPendingActivation()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         app.translator.commitHistory()
     }
@@ -124,18 +143,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // MARK: Settings observation
 
     private func observeSettings() {
+        observeSettings({ settings in
+            _ = settings.bindings
+            _ = settings.quickPairs
+            _ = settings.enabledLanguages
+        }, apply: { $0.applyBindings() })
+        observeSettings({ _ = $0.hideDockIcon }, apply: { $0.applyActivationPolicy() })
+        observeSettings({ _ = $0.doubleCopyTrigger }, apply: { $0.hotkeys.updateDoubleCopyMonitor() })
+    }
+
+    private func observeSettings(_ read: @escaping @MainActor @Sendable (AppSettings) -> Void,
+                                 apply: @escaping @MainActor @Sendable (AppDelegate) -> Void) {
         withObservationTracking {
-            _ = app.settings.bindings
-            _ = app.settings.hideDockIcon
-            _ = app.settings.doubleCopyTrigger
-            _ = app.settings.quickPairs
+            read(app.settings)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                self.applyBindings()
-                self.applyActivationPolicy()
-                self.hotkeys.updateDoubleCopyMonitor()
-                self.observeSettings()
+                self.observeSettings(read, apply: apply)
+                apply(self)
             }
         }
     }
@@ -250,11 +275,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func applyBindings() {
         for (action, item) in actionItems {
             if let index = action.pairIndex {
-                let pairs = app.settings.quickPairs
-                item.title = pairs.indices.contains(index)
-                    ? "\(app.settings.language(pairs[index].source ?? "").name) → \(app.settings.language(pairs[index].target).name)"
-                    : "Quick pair \(index + 1) (unset)"
-                item.isHidden = !pairs.indices.contains(index)
+                let pair = app.settings.quickPair(at: index)
+                item.title = pair.map { "\($0.source.map { app.settings.language($0).name } ?? "Detect") → \(app.settings.language($0.target).name)" }
+                    ?? "Quick pair \(index + 1) (unavailable)"
+                item.isHidden = pair == nil
             }
             let combo = app.settings.bindings[action]
             item.keyEquivalent = combo?.key ?? ""
@@ -330,9 +354,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func openSettingsAction() { showSettings(tab: .general) }
 
     func showSettings(tab: SettingsTab) {
+        main?.cancelPendingActivation()
         SettingsTab.requested = tab
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
+            let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Tolk Settings"
             window.isReleasedWhenClosed = false
@@ -341,8 +366,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             settingsWindow = window
         }
         NotificationCenter.default.post(name: .selectSettingsTab, object: tab)
-        if DevAutomation.background { settingsWindow?.orderFrontRegardless(); return }
-        NSApp.activate()
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        #if DEBUG
+        if DevAutomation.background { settingsWindow?.showSettings(inBackground: true); return }
+        #endif
+        settingsWindow?.showSettings(inBackground: false)
     }
 }

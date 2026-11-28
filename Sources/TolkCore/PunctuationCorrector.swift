@@ -7,6 +7,7 @@ public enum PunctuationCorrector {
         try Task.checkCancellation()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw LLMError.invalidResponse("No text selected.") }
+        guard let originalCode = try editableCode(in: body) else { return text }
         var input: [String: JSONValue] = ["text": .string(body)]
         // Selection corrections must also work for languages not enabled in the translation window.
         if let detection = LanguageDetector(candidates: LanguageCatalog.all.map(\.code)).detect(body),
@@ -27,13 +28,13 @@ public enum PunctuationCorrector {
         }
         let corrected = response.correctedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !corrected.isEmpty else { throw LLMError.invalidResponse("The punctuation correction was empty.") }
-        try validate(original: body, corrected: corrected)
+        try validate(original: body, corrected: corrected, originalCode: originalCode)
         let leading = String(text.prefix { $0.isWhitespace })
         let trailing = String(text.reversed().prefix { $0.isWhitespace }.reversed())
         return leading + corrected + trailing
     }
 
-    private static func validate(original: String, corrected: String) throws {
+    private static func validate(original: String, corrected: String, originalCode: [String]) throws {
         let before = parts(original), after = parts(corrected)
         guard before.content == after.content, wordContents(original) == wordContents(corrected) else { throw changedContent() }
         for (old, new) in zip(before.gaps, after.gaps) where old != new {
@@ -50,28 +51,60 @@ public enum PunctuationCorrector {
             let ns = text as NSString
             return detector.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
         }
-        guard links(original) == links(corrected), try protectedCode(original) == protectedCode(corrected) else { throw changedContent() }
+        guard links(original) == links(corrected), try editableCode(in: corrected) == originalCode else { throw changedContent() }
     }
 
-    /// Marked code has explicit boundaries. Unmarked call/index-like syntax and complete JSON
-    /// make the whole selection immutable rather than guessing where arbitrary programming code ends.
-    private static func protectedCode(_ text: String) throws -> [String] {
+    /// Returns marked code in editable prose, or nil when the entire selection is immutable.
+    private static func editableCode(in text: String) throws -> [String]? {
         let ns = text as NSString
-        let whole = NSRange(location: 0, length: ns.length)
-        let markdown = try NSRegularExpression(pattern: #"(?s)(`+).*?\1"#)
-        let marked = markdown.matches(in: text, range: whole).map(\.range)
-        let backticks = try NSRegularExpression(pattern: "`+")
-        if backticks.matches(in: text, range: whole).contains(where: { run in
-            !marked.contains { NSLocationInRange(run.range.location, $0) }
-        }) { return [text] }
         let codeLike = try NSRegularExpression(pattern: #"\b[\p{L}_][\p{L}\p{N}_]*(?:\(|\[|\{)"#)
-        if codeLike.matches(in: text, range: whole).contains(where: { prefix in
-            !marked.contains { NSLocationInRange(prefix.range.location, $0) }
-        }) { return [text] }
-        if let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)), json is [String: Any] || json is [Any] {
-            return [text]
+        var marked: [String] = []
+        var plainStart = 0
+        var hasProse = false
+        func isEditableRegion(endingAt end: Int) -> Bool {
+            let range = NSRange(location: plainStart, length: end - plainStart)
+            guard range.length > 0 else { return true }
+            guard codeLike.firstMatch(in: text, range: range) == nil else { return false }
+            if !hasProse {
+                hasProse = !ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return true
         }
-        return marked.map { ns.substring(with: $0) }
+
+        // Match whole delimiter runs of equal length. Each code unit is traversed once;
+        // a partial delimiter is ambiguous and cannot open or close a span.
+        let units = text.utf16
+        var index = units.startIndex
+        var offset = 0
+        var opening: (start: Int, length: Int)?
+        while index != units.endIndex {
+            guard units[index] == 0x60 else {
+                units.formIndex(after: &index)
+                offset += 1
+                continue
+            }
+            let start = offset
+            repeat {
+                units.formIndex(after: &index)
+                offset += 1
+            } while index != units.endIndex && units[index] == 0x60
+            let length = offset - start
+            if let delimiter = opening {
+                if delimiter.length == length {
+                    marked.append(ns.substring(with: NSRange(location: delimiter.start, length: offset - delimiter.start)))
+                    opening = nil
+                    plainStart = offset
+                }
+            } else {
+                guard isEditableRegion(endingAt: start) else { return nil }
+                opening = (start, length)
+            }
+        }
+        guard opening == nil, isEditableRegion(endingAt: offset), hasProse else { return nil }
+        if let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)), json is [String: Any] || json is [Any] {
+            return nil
+        }
+        return marked
     }
 
     /// Keep word boundaries too: punctuation removal must not fuse words, or insertion split one.

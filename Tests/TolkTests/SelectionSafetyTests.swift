@@ -19,6 +19,31 @@ import Testing
         #expect(original.matches(current) == (change == "same"))
     }
 
+    @Test func selectionAccessRejectsAnAccessibilitySecureField() {
+        let field = AXUIElementCreateApplication(12345)
+        let eligible = SelectionService.focusedSelectionElement(focused: { field }, subrole: { _ in nil })
+        #expect(eligible.map { CFEqual($0, field) } == true)
+        let secure = SelectionService.focusedSelectionElement(focused: { field }, subrole: { _ in "AXSecureTextField" })
+        #expect(secure == nil)
+    }
+
+    @Test func doubleCopySecureFieldGateRequiresAPositiveMatch() {
+        let element = AXUIElementCreateApplication(getpid())
+        #expect(!SelectionService.isSecureField(nil))
+        #expect(!SelectionService.isSecureField(element, subrole: { _ in nil }))
+        #expect(SelectionService.isSecureField(element, subrole: { _ in kAXSecureTextFieldSubrole }))
+    }
+
+    @Test(arguments: [nil, " \t\n", "  Selected words  "] as [String?])
+    func selectionHotkeyUsesOnlyAccessibilityText(text: String?) {
+        let field = AXUIElementCreateApplication(getpid())
+        let observed = SelectionService.readSelection(focused: { field }, text: { element in
+            #expect(CFEqual(element, field))
+            return text
+        })
+        #expect(observed == (text == "  Selected words  " ? text : nil))
+    }
+
     @Test func selectedTextAndRangeCanBeVerifiedWithoutTheWholeFieldValue() {
         let field = AXUIElementCreateApplication(12345)
         let original = SelectionService.Origin(pid: 12345, element: field, range: NSRange(location: 0, length: 5), text: "Hello", value: nil)

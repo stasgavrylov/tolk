@@ -3,12 +3,13 @@ import TolkCore
 
 struct AISettings: View {
     let app: AppState
+    let active: Bool
 
     var body: some View {
         Form {
             AccountSection(auth: app.auth)
             ModelSections(settings: app.settings)
-            UsageSection(store: app.usage, unavailableReason: app.usageError)
+            UsageSection(store: app.usage, unavailableReason: app.usageError, active: active)
         }
         .formStyle(.grouped)
     }
@@ -80,6 +81,8 @@ private struct ModelPicker: View {
 private struct UsageSection: View {
     let store: UsageStore?
     let unavailableReason: String?
+    let active: Bool
+    @State private var dayChange = 0
     @State private var period: UsagePeriod = .today
 
     var body: some View {
@@ -88,9 +91,8 @@ private struct UsageSection: View {
                 Picker("Period", selection: $period) {
                     ForEach(UsagePeriod.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                // Refresh Today at midnight even if Settings stays open without new requests.
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    switch Result(catching: { try store.summary(period: period, now: context.date) }) {
+                if active {
+                    switch summary(store) {
                     case .success(let summary): UsageContent(summary: summary)
                     case .failure:
                         Text("Could not read usage. Restart Tolk to try again.").foregroundStyle(.red)
@@ -107,6 +109,21 @@ private struct UsageSection: View {
             Text("Recorded locally by Tolk on this Mac, across signed-in accounts. Not account-wide usage or billing; no dollar costs are estimated. Stopped requests may leave gaps.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            if active { dayChange += 1 }
+        }
+    }
+
+    private func summary(_ store: UsageStore) -> Result<UsageSummary, Error> {
+        // Observe calendar-day changes even when the store has not recorded a request.
+        _ = dayChange
+        #if DEBUG
+        SettingsActivityProbe.onUsageFetch?()
+        let now = SettingsActivityProbe.usageNow?() ?? .now
+        #else
+        let now = Date.now
+        #endif
+        return Result { try store.summary(period: period, now: now) }
     }
 }
 

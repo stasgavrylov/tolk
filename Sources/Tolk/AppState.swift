@@ -30,14 +30,22 @@ final class AppState {
     var historyError: String?
 
     /// Dev only: `TOLK_DEV_PI_TOKEN=1` uses Pi's ChatGPT token (read-only) instead of the Keychain login.
+    #if DEBUG
     static let usesDevCredentials = ProcessInfo.processInfo.environment["TOLK_DEV_PI_TOKEN"] == "1"
+    #else
+    static let usesDevCredentials = false
+    #endif
 
     convenience init() {
         // Dev runs keep their settings and history apart from the user's.
         let settings = Self.usesDevCredentials
             ? AppSettings(defaults: UserDefaults(suiteName: "dev.stas.tolk.devrun")!) : AppSettings()
         let auth = AuthController(manager: AuthManager(store: KeychainCredentialStore()))
+        #if DEBUG
         let credentials: CodexCredentialSource = Self.usesDevCredentials ? PiDevCredentialSource() : auth.manager
+        #else
+        let credentials: CodexCredentialSource = auth.manager
+        #endif
         let history: HistoryStore?
         let historyError: String?
         do {
@@ -114,6 +122,7 @@ final class AppState {
     }
 
     func canPerform(_ action: InAppAction) -> Bool {
+        if let slot = action.pairIndex { return screen == .translation && settings.quickPair(at: slot) != nil }
         switch action {
         case .translate:
             return screen == .translation ? !translator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -174,7 +183,9 @@ final class AuthController {
 
     /// Shows the stored session, unless a sign-in attempt is in progress (it owns the status then).
     func refreshStatus() async {
+        #if DEBUG
         if AppState.usesDevCredentials { status = .signedIn(email: "Pi dev token"); return }
+        #endif
         do {
             let creds = try await manager.credentials()
             guard flow == nil else { return }

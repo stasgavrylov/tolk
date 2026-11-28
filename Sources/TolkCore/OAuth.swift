@@ -82,7 +82,13 @@ public enum CodexOAuth {
         guard !value.isEmpty else { return (nil, nil) }
         if let c = URLComponents(string: value), c.scheme != nil {
             let items = c.queryItems ?? []
-            return (items.first { $0.name == "code" }?.value, items.first { $0.name == "state" }?.value)
+            guard let expected = URLComponents(string: redirectURI), c.scheme == expected.scheme,
+                  c.host?.lowercased() == expected.host, c.port == expected.port, c.path == expected.path,
+                  c.user == nil, c.password == nil, c.fragment == nil,
+                  Set(items.map(\.name)).count == items.count,
+                  let state = items.first(where: { $0.name == "state" })?.value, !state.isEmpty
+            else { return (nil, nil) }
+            return (items.first { $0.name == "code" }?.value, state)
         }
         if value.contains("#") {
             let parts = value.split(separator: "#", maxSplits: 1).map(String.init)
@@ -103,17 +109,17 @@ public enum CodexOAuth {
         }.joined(separator: "&").utf8)
     }
 
-    public static func exchangeCode(_ code: String, verifier: String, session: URLSession = .shared) async throws -> OAuthCredentials {
+    public static func exchangeCode(_ code: String, verifier: String, session: URLSession? = nil) async throws -> OAuthCredentials {
         try await tokenRequest([
             ("grant_type", "authorization_code"), ("client_id", clientID), ("code", code),
             ("code_verifier", verifier), ("redirect_uri", redirectURI),
-        ], session: session)
+        ], session: session ?? CodexTransport.session)
     }
 
-    public static func refresh(_ refreshToken: String, session: URLSession = .shared) async throws -> OAuthCredentials {
+    public static func refresh(_ refreshToken: String, session: URLSession? = nil) async throws -> OAuthCredentials {
         try await tokenRequest([
             ("grant_type", "refresh_token"), ("refresh_token", refreshToken), ("client_id", clientID),
-        ], session: session)
+        ], session: session ?? CodexTransport.session)
     }
 
     static func tokenRequest(_ fields: [(String, String)], session: URLSession) async throws -> OAuthCredentials {
@@ -136,6 +142,7 @@ public enum CodexOAuth {
               let refresh = json["refresh_token"]?.stringValue,
               let expiresIn = json["expires_in"]?.numberValue
         else { throw LLMError.invalidResponse("token response missing fields") }
+        guard expiresIn.isFinite, expiresIn > 0 else { throw LLMError.invalidResponse("invalid token lifetime") }
         guard let accountId = accountID(fromJWT: access) else {
             throw LLMError.invalidResponse("token has no ChatGPT account id")
         }

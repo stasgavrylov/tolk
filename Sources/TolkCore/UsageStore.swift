@@ -62,20 +62,25 @@ public final class UsageStore {
         if inMemory {
             try self.init(configuration: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none), calendar: calendar)
         } else {
-            let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Tolk", isDirectory: true).appendingPathComponent(fileName)
+            let url = try PrivateStoreFiles.defaultURL(fileName)
             try self.init(url: url, calendar: calendar)
         }
     }
 
     public convenience init(url: URL, calendar: Calendar = .autoupdatingCurrent) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PrivateStoreFiles.prepareDirectory(url.deletingLastPathComponent())
         try self.init(configuration: ModelConfiguration(url: url, cloudKitDatabase: .none), calendar: calendar)
     }
 
     private init(configuration: ModelConfiguration, calendar: Calendar) throws {
         self.calendar = calendar
-        container = try ModelContainer(for: UsageBucket.self, configurations: configuration)
+        if configuration.isStoredInMemoryOnly {
+            container = try ModelContainer(for: UsageBucket.self, configurations: configuration)
+        } else {
+            container = try PrivateStoreFiles.openSQLiteStore(at: configuration.url) {
+                try ModelContainer(for: UsageBucket.self, configurations: configuration)
+            }
+        }
     }
 
     public func record(_ observation: UsageObservation) {

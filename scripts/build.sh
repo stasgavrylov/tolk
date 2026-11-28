@@ -19,7 +19,6 @@ codesign --force --deep --options runtime --entitlements Resources/Tolk.entitlem
 echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"
 if [ "$INSTALL" = "--install" ]; then
   pkill -x Tolk 2>/dev/null && sleep 0.5 || true
-  rm -rf /Applications/Tolk.app
-  cp -R "$APP" /Applications/Tolk.app
+  bash scripts/install-app.sh "$APP" /Applications/Tolk.app
   echo "Installed /Applications/Tolk.app"
 fi

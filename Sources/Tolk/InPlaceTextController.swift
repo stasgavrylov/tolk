@@ -9,7 +9,7 @@ final class InPlaceTextController {
     struct Selection {
         let text: String
         let isCurrent: @MainActor () -> Bool
-        let replace: @MainActor (String) async -> Bool
+        let replace: @MainActor (String) async throws -> Bool
     }
 
     private let app: AppState
@@ -73,7 +73,18 @@ final class InPlaceTextController {
                     notPasted(result, selection: selection, plan: translationPlan)
                     return
                 }
-                let pasted = await selection.replace(result)
+                let pasted: Bool
+                do {
+                    pasted = try await selection.replace(result)
+                } catch let error as SelectionService.ClipboardError {
+                    if error == .restoreFailed(pastePosted: true) {
+                        if let plan = translationPlan { recordTranslation(result, text: selection.text, plan: plan) }
+                        if generation == session { feedback(.error(error.localizedDescription)) }
+                    } else if generation == session, !Task.isCancelled {
+                        notPasted(result, selection: selection, plan: translationPlan, reason: error.localizedDescription)
+                    }
+                    return
+                }
                 // A paste that already happened still belongs in history if a newer action starts during clipboard restoration.
                 if pasted, let plan = translationPlan { recordTranslation(result, text: selection.text, plan: plan) }
                 guard generation == session, !Task.isCancelled else { return }
@@ -88,13 +99,14 @@ final class InPlaceTextController {
         return task
     }
 
-    private func notPasted(_ result: String, selection: Selection, plan: TranslationPlan?) {
+    private func notPasted(_ result: String, selection: Selection, plan: TranslationPlan?, reason: String? = nil) {
         if let plan {
             app.loadTranslation(text: selection.text, source: plan.source.map { .language($0.code) } ?? .detect,
                                 target: plan.target.code, translation: result.trimmingCharacters(in: .whitespacesAndNewlines))
-            feedback(.error("Not pasted: the original selection changed. The translation is in the Tolk window."))
+            feedback(.error(reason.map { $0 + " Translation is in Tolk." }
+                ?? "Not pasted: the original selection changed. The translation is in the Tolk window."))
         } else {
-            feedback(.error("Not replaced: the original selection changed or could not be confirmed."))
+            feedback(.error(reason ?? "Not replaced: the original selection changed or could not be confirmed."))
         }
     }
 

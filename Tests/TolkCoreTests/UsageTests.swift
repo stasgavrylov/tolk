@@ -101,6 +101,29 @@ import Testing
         #expect(try reopened.summary(period: .allTime).totals.reportedRequests == 1)
     }
 
+    @Test func reopenedStoreTightensPermissionsWithoutLosingData() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Usage.store")
+        do {
+            let store = try UsageStore(url: url, calendar: calendar)
+            store.record(UsageObservation(model: "alpha", report: .reported(try TokenUsage(inputTokens: 7, outputTokens: 3)), finishedAt: firstDay))
+            #expect(store.error == nil)
+        }
+        let directoryMode = try files.attributesOfItem(atPath: directory.path)[.posixPermissions] as? NSNumber
+        #expect(directoryMode?.intValue == 0o700)
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+
+        let reopened = try UsageStore(url: url, calendar: calendar)
+        #expect(try reopened.summary(period: .allTime).totals.totalTokens == 10)
+        for file in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            where ["Usage.store", "Usage.store-wal", "Usage.store-shm", "Usage.store-journal"].contains(file.lastPathComponent) {
+            let mode = try files.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+            #expect(mode?.intValue == 0o600)
+        }
+    }
+
     @Test func aFailedRecordPreservesTotalsAndKeepsItsWarningAfterLaterSuccess() throws {
         let store = try UsageStore(inMemory: true, calendar: calendar)
         store.record(UsageObservation(model: "alpha", report: .reported(try TokenUsage(inputTokens: 7, outputTokens: 3)), finishedAt: firstDay))

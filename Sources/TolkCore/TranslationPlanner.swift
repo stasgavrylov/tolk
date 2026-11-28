@@ -21,7 +21,7 @@ public enum TranslationPlanner {
         let detected = source == nil ? LanguageDetector(candidates: enabled).detect(text) : nil
         let sourceCode = source ?? detected?.code
         let targetCode = sourceCode.map {
-            PairResolver.effectiveTarget(source: $0, target: target, quickPairs: settings.quickPairs, enabled: enabled)
+            PairResolver.effectiveTarget(source: $0, target: target, quickPairs: settings.activeQuickPairs, enabled: enabled)
         } ?? target
         let sourceLanguage = sourceCode.map(settings.language)
         let targetLanguage = settings.language(targetCode)

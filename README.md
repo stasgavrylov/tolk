@@ -96,7 +96,7 @@ Selecting a word or short phrase in the translation also opens alternatives. In 
 
 Punctuation correction uses the translation model and keeps the text in its original language. It's for natural-language text, not a code formatter. It doesn't change translation drafts or add to translation history. In-place actions need macOS to identify the original selected text and range. If Tolk can't verify that selection, it won't paste.
 
-Rebind or clear shortcuts in Settings → Shortcuts. Other global shortcuts and the optional double-copy trigger are off by default. Selection-reading actions need Accessibility permission; normal translation in the app doesn't.
+Rebind or clear shortcuts in Settings → Shortcuts. Other global shortcuts and the optional double-copy trigger are off by default. Selection-reading actions need Accessibility permission; normal translation in the app doesn't. Tolk skips fields macOS identifies as secure. Translate selection only works in apps that expose selected text through Accessibility; it never simulates Copy. If Tolk can't safely back up the clipboard, such as when it contains a pending file copy, it won't paste in place.
 
 ## Your data
 
@@ -135,6 +135,10 @@ The app lives in `Sources/Tolk`; shared translation, authentication, history, an
 
 `swift run TolkSmoke [model] [effort]` makes a live request using an existing Pi login at `~/.pi/agent/auth.json`. It reads that file without refreshing or writing credentials. This is optional and isn't part of the test suite.
 
-Launching with `TOLK_DEV_PI_TOKEN=1` uses the same developer login with isolated settings and history. Setting `TOLK_DEV_SECRET` to at least 16 characters also enables the local distributed-notification command channel (`dev.stas.tolk.dev`). Commands must include that secret. The app writes `tolk-dev-state.json` in the per-user temporary directory with mode `0600`. `TOLK_DEV_BACKGROUND=1` keeps that developer launch from taking focus. None of these tools are active in a normal launch.
+Build the debug app with `scripts/build.sh debug` to use these tools. Release builds exclude them. Debug and release builds both write `build/Tolk.app`; rebuild with `scripts/build.sh release` before packaging a DMG.
+
+`TOLK_DEV_PI_TOKEN=1` uses the developer login and separate translation settings, history, and usage stores. Global shortcut bindings are shared with normal launches. `TOLK_DEV_BACKGROUND=1` keeps the debug app from taking focus.
+
+`TOLK_DEV_SECRET` (at least 16 characters) enables the distributed-notification command channel. Other processes in the same login session can observe the secret and command arguments. Use a trusted session, synthetic text, and a dedicated secret, not a password or API token. When the channel is enabled, the app logs keystrokes and writes `tolk-dev-state.json` in the per-user temporary directory. The file can contain source text, translations, recent history, and errors.
 
 </details>

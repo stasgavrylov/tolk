@@ -197,6 +197,50 @@ import TolkTestSupport
         #expect(try app.history?.entries().isEmpty == true)
     }
 
+    @Test(arguments: [false, true])
+    func clipboardFailuresKeepUnpastedTranslationsAndExplainWhatFailed(refuseBackup: Bool) async throws {
+        let app = try makeApp(provider: MockProvider { _ in .init(chunks: ["Hallo wereld"]) })
+        app.translator.targetLanguage = "nl"
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("Original", forType: .string)
+        var feedback: [InPlaceTextController.Feedback] = []
+        let controller = InPlaceTextController(app: app, capture: {
+            .init(text: "Hello world", isCurrent: { true }, replace: { result in
+                try await SelectionService.paste(result, on: board, whenCurrent: { true },
+                    restoreFormat: { item, type, data in !refuseBackup && item.setData(data, forType: type) },
+                    writeRestore: { _, _ in false }, post: { false })
+            })
+        }, feedback: { feedback.append($0) })
+        await controller.perform(.translation).value
+        #expect(app.translator.sourceText == "Hello world")
+        #expect(app.translator.translation == "Hallo wereld")
+        #expect(try app.history?.entries().isEmpty == true)
+        guard case .error(let message) = feedback.last else { Issue.record("Expected clipboard feedback"); return }
+        #expect(message.contains(refuseBackup ? "Clipboard backup failed." : "Clipboard restore failed."))
+        #expect(message.contains("Translation is in Tolk."))
+        #expect(!message.contains("selection changed"))
+
+        let application = NSApplication.shared
+        let existingWindows = Set(application.windows.map(ObjectIdentifier.init))
+        let hud = HUD()
+        defer { hud.hide() }
+        hud.show(message, isError: true, sticky: true)
+        let panel = try #require(application.windows.first {
+            $0 is NSPanel && !existingWindows.contains(ObjectIdentifier($0))
+        })
+        #expect(panel.isVisible)
+        let content = try #require(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let label = try #require(content.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(label.stringValue == message)
+        let requiredWidth = label.intrinsicContentSize.width
+        let availableWidth = min(label.frame.maxX, content.bounds.maxX) - label.frame.minX
+        print("Clipboard recovery HUD: \(requiredWidth) pt needed, \(availableWidth) pt visible, \(panel.frame.width) pt panel")
+        #expect(requiredWidth <= availableWidth)
+        #expect(panel.frame.width <= 520)
+    }
+
     @Test func aLastMomentPasteRefusalDoesNotRecordASuccess() async throws {
         let provider = MockProvider { _ in .init(chunks: [#"{"correctedText":"Hello, world!"}"#]) }
         let app = try makeApp(provider: provider)

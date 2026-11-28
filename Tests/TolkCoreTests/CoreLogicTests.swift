@@ -1,24 +1,34 @@
 import Foundation
+import SwiftData
 import Testing
 @testable import TolkCore
 
 @Suite struct SSEParserTests {
-    @Test func splitsEventsAcrossChunkBoundaries() {
+    @Test func splitsEventsAcrossChunkBoundaries() throws {
         var p = SSEParser()
-        #expect(p.feed(Data("data: {\"a\"".utf8)) == [])
-        #expect(p.feed(Data(":1}\n\ndata: x\r\n".utf8)) == ["{\"a\":1}"])
-        #expect(p.feed(Data("\r\n".utf8)) == ["x"])
+        #expect(try p.feed(Data("data: {\"a\"".utf8)) == [])
+        #expect(try p.feed(Data(":1}\n\ndata: x\r\n".utf8)) == ["{\"a\":1}"])
+        #expect(try p.feed(Data("\r\n".utf8)) == ["x"])
     }
 
-    @Test func joinsMultilineDataAndIgnoresComments() {
+    @Test func joinsMultilineDataAndIgnoresComments() throws {
         var p = SSEParser()
-        #expect(p.feed(Data(": ping\nevent: e\ndata: a\ndata: b\n\n".utf8)) == ["a\nb"])
+        #expect(try p.feed(Data(": ping\nevent: e\ndata: a\ndata: b\n\n".utf8)) == ["a\nb"])
     }
 
-    @Test func finishFlushesUnterminatedEvent() {
+    @Test func finishFlushesUnterminatedEvent() throws {
         var p = SSEParser()
-        #expect(p.feed(Data("data: tail".utf8)) == [])
-        #expect(p.finish() == ["tail"])
+        #expect(try p.feed(Data("data: tail".utf8)) == [])
+        #expect(try p.finish() == ["tail"])
+    }
+    @Test func rejectsADataEventOverTheCumulativeLimit() throws {
+        var parser = SSEParser()
+        let line = Data(("data: " + String(repeating: "a", count: 800_000) + "\n").utf8)
+        #expect(try parser.feed(line).isEmpty)
+        #expect(try parser.feed(line).isEmpty)
+        #expect(throws: LLMError.invalidResponse("stream event exceeded size limit")) {
+            try parser.feed(line)
+        }
     }
 }
 
@@ -117,10 +127,11 @@ import Testing
         #expect(throws: (any Error).self) { try PhraseSuggestion.parse("not json") }
     }
 
-    @Test func replacementMarksPhraseForSmoothing() {
+    @Test func replacementKeepsPhraseSeparateFromContext() {
         let r = TextReplacement.replace(in: "Kop op, alles komt goed.", range: NSRange(location: 0, length: 6), with: "Hou moed")
         #expect(r?.plain == "Hou moed, alles komt goed.")
-        #expect(r?.marked == "⟦Hou moed⟧, alles komt goed.")
+        #expect(r?.replacement == "Hou moed")
+        #expect(r?.after == ", alles komt goed.")
         #expect(TextReplacement.replace(in: "abc", range: NSRange(location: 2, length: 5), with: "x") == nil)
     }
 }
@@ -177,6 +188,54 @@ import Testing
 }
 
 @MainActor @Suite struct HistoryStoreTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TOLK_BENCH_HISTORY"] == "1"))
+    func historyBenchmark() throws {
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("History.store")
+        do {
+            let store = try HistoryStore(url: url)
+            for n in 0..<10_000 {
+                store.context.insert(HistoryEntry(sourceText: "synthetic row \(n)", translation: "sample \(n)",
+                    sourceLanguage: "en", targetLanguage: "nl", tone: .auto, createdAt: Date(timeIntervalSince1970: Double(n))))
+            }
+            try store.context.save()
+        }
+        let store = try HistoryStore(url: url)
+        #expect(try store.entries(matching: "synthetic row").count == 10_000)
+        let echo = HistoryCandidate(sourceText: "synthetic row", translation: "synthetic row", sourceLanguage: "en", targetLanguage: "nl", tone: .auto)
+        let update = HistoryCandidate(sourceText: " synthetic row 1 ", translation: "updated one", sourceLanguage: "en", targetLanguage: "nl", tone: .auto)
+        let clock = ContinuousClock()
+        let search = try clock.measure { for _ in 0..<10 { _ = try store.entries(matching: "synthetic row") } }
+        let skip = try clock.measure {
+            for _ in 0..<10 {
+                let decision = try store.record(echo)
+                #expect(decision == .skip)
+            }
+        }
+        let record = try clock.measure { for n in 0..<10 { _ = try store.record(update, now: Date(timeIntervalSince1970: Double(20_000 + n))) } }
+        let firstPage = try clock.measure {
+            for _ in 0..<10 {
+                let page = try store.entries(matching: "synthetic row", limit: 101)
+                #expect(page.count == 101)
+            }
+        }
+        print("History 10k (10 operations each): broad search \(search); first page \(firstPage); skip echo \(skip); record \(record)")
+        #expect(try store.entries().count == 10_000)
+        #expect(try store.latest()?.translation == "updated one")
+    }
+
+    @Test func skippingEchoDoesNotSavePendingEntries() throws {
+        let store = try HistoryStore(inMemory: true)
+        let entry = HistoryEntry(sourceText: "example", translation: "voorbeeld", sourceLanguage: "en", targetLanguage: "nl", tone: .auto)
+        store.context.insert(entry)
+        let echo = HistoryCandidate(sourceText: " same ", translation: "same", sourceLanguage: "en", targetLanguage: "nl", tone: .auto)
+        #expect(try store.record(echo) == .skip)
+        #expect(store.context.hasChanges)
+    }
+
     @Test func recordsSearchesStarsAndClears() throws {
         let store = try HistoryStore(inMemory: true)
         let t0 = Date(timeIntervalSince1970: 0)
@@ -184,6 +243,8 @@ import Testing
         try store.record(HistoryCandidate(sourceText: "собака", translation: "hond", sourceLanguage: "ru", targetLanguage: "nl", tone: .auto), now: t0.addingTimeInterval(1000))
         #expect(try store.entries().map(\.sourceText) == ["собака", "кошка"])
         #expect(try store.entries(matching: "KAT").map(\.translation) == ["kat"])
+        #expect(try store.entries(limit: 1).map(\.sourceText) == ["собака"])
+        #expect(try store.entries(matching: "KAT", limit: 1).map(\.translation) == ["kat"])
         let cat = try #require(try store.entries(matching: "кошка").first)
         try store.toggleStar(cat)
         #expect(try store.entries(starredOnly: true).map(\.sourceText) == ["кошка"])

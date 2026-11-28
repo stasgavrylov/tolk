@@ -109,14 +109,28 @@ import TolkTestSupport
 
     @Test func quickPairSetsLanguagesAndRetranslates() async {
         let (m, p) = make()
-        m.settings.quickPairs = [LanguagePair(source: "en", target: "uk"), LanguagePair(source: "ru", target: "nl")]
+        m.settings.quickPairs = [LanguagePair(source: "en", target: "uk"), LanguagePair(source: "uk", target: "nl")]
         m.sourceText = "text"
         #expect(await eventually { p.requests.count == 1 && !m.isTranslating })
-        m.applyQuickPair(1) // RU→NL in this custom list, independent of the factory ordering.
-        #expect(m.sourceLanguage == "ru")
+        m.applyQuickPair(1) // UK→NL in this custom list, independent of the factory ordering.
+        #expect(m.sourceLanguage == "uk")
         #expect(m.targetLanguage == "nl")
         #expect(await eventually { p.requests.count == 2 })
         m.applyQuickPair(42)
+        #expect(m.targetLanguage == "nl")
+    }
+
+    @Test func disabledQuickPairLeavesItsSlotInactiveWithoutMovingTheNextPair() {
+        let (m, _) = make()
+        m.settings.enabledLanguages = LanguageCatalog.all.filter { ["en", "nl"].contains($0.code) }
+        m.settings.quickPairs = [.init(source: "en", target: "ru"), .init(source: nil, target: "nl")]
+        m.sourceLanguage = "nl"
+        m.targetLanguage = "en"
+        m.applyQuickPair(0)
+        #expect(m.sourceLanguage == "nl")
+        #expect(m.targetLanguage == "en")
+        m.applyQuickPair(1)
+        #expect(m.sourceLanguage == nil)
         #expect(m.targetLanguage == "nl")
     }
 
@@ -211,7 +225,7 @@ import TolkTestSupport
         #expect(recorded.count == 1)
     }
 
-    @Test func translationSuggestionsUseStructuredRequestAndExcludeSelection() async {
+    @Test func translationSuggestionsUseStructuredRequestAndExcludeSelection() async throws {
         let json = #"{"suggestions":[{"text":"Hallo","note":"n","back":"b"},{"text":"Hoi","note":"неформально","back":"привет"}]}"#
         let (m, p) = make { req in req.format == nil ? .init(chunks: ["Hallo wereld"]) : .init(chunks: [json]) }
         m.sourceLanguage = "ru"
@@ -226,7 +240,8 @@ import TolkTestSupport
                                          items: [PhraseSuggestion(text: "Hoi", note: "неформально", back: "привет")]))
         let req = p.requests[1]
         #expect(req.format?.name == "suggestions")
-        #expect(req.input.contains("Selected phrase in the translation:\nHallo"))
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(req.input.utf8))
+        #expect(fields == ["sourceText": "Привет, мир", "translation": "Hallo wereld", "selection": "Hallo"])
         #expect(req.instructions.contains("usage note in Russian"))
     }
 
@@ -339,7 +354,7 @@ import TolkTestSupport
         #expect(m.failure == nil)
         #expect(first.requests.count == 1)
         #expect(retry.requests.count == 1)
-        #expect(retry.requests.first?.input.contains("⟦Hoi⟧ wereld") == true)
+        #expect(retry.requests.first?.input == first.requests.first?.input)
         m.undoManager.undo()
         #expect(m.translation == "Hallo wereld")
         #expect(!m.undoManager.canUndo)
@@ -417,7 +432,18 @@ import TolkTestSupport
         #expect(recorded.last?.translation == "Hoi daar")
     }
 
-    @Test func applyingSuggestionReplacesThenSmooths() async {
+    @Test func smoothingPreservesLiteralBrackets() async throws {
+        let (m, p) = make { _ in .init(chunks: ["⟦Hoi⟧, wereld!"]) }
+        m.load(text: "Привет, мир", source: .language("ru"), target: "nl", translation: "⟦Hallo⟧ wereld")
+        m.applySuggestion(PhraseSuggestion(text: "Hoi", note: "", back: ""), range: NSRange(location: 1, length: 5))
+        #expect(await eventually { !m.isSmoothing })
+        #expect(m.translation == "⟦Hoi⟧, wereld!")
+        let input = try #require(p.requests.last?.input)
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(input.utf8))
+        #expect(fields == ["sourceText": "Привет, мир", "before": "⟦", "replacement": "Hoi", "after": "⟧ wereld"])
+    }
+
+    @Test func applyingSuggestionReplacesThenSmooths() async throws {
         let (m, p) = make { req in
             if req.instructions.contains("replaced one phrase") { return .init(chunks: ["Hoi, wereld!"]) }
             return .init(chunks: ["Hallo wereld"])
@@ -430,6 +456,8 @@ import TolkTestSupport
         #expect(m.translation == "Hoi wereld")
         #expect(m.isSmoothing)
         #expect(await eventually { m.translation == "Hoi, wereld!" && !m.isSmoothing })
-        #expect(p.requests.last?.input.contains("⟦Hoi⟧ wereld") == true)
+        let input = try #require(p.requests.last?.input)
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(input.utf8))
+        #expect(fields == ["sourceText": "Привет, мир", "before": "", "replacement": "Hoi", "after": " wereld"])
     }
 }

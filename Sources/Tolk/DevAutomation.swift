@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import KeyboardShortcuts
 import TolkCore
@@ -34,6 +35,26 @@ enum DevAutomation {
         dump()
     }
 
+    static func parseBinding(_ arg: String) -> (InAppAction, KeyCombo)? {
+        let binding = arg.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard binding.count == 2, let action = InAppAction(rawValue: String(binding[0])) else { return nil }
+        let combo = binding[1].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let key = combo.first, key.count == 1 else { return nil }
+        var mods: KeyCombo.Modifiers = []
+        if combo.count == 2 {
+            for modifier in combo[1].split(separator: ",", omittingEmptySubsequences: false) {
+                switch modifier {
+                case "cmd": mods.insert(.command)
+                case "shift": mods.insert(.shift)
+                case "opt": mods.insert(.option)
+                case "ctrl": mods.insert(.control)
+                default: return nil
+                }
+            }
+        }
+        return (action, KeyCombo(String(key), mods))
+    }
+
     private static func handle(_ cmd: String, _ arg: String) {
         guard let d = delegate else { return }
         let t = d.app.translator
@@ -42,7 +63,8 @@ enum DevAutomation {
         case "key":
             // arg "s:cmd,shift". Dispatched like AppKit does for key equivalents: key window views, then main menu.
             let parts = arg.split(separator: ":", maxSplits: 1).map(String.init)
-            let chars = parts[0] == "return" ? "\r" : parts[0]
+            guard let key = parts.first else { return }
+            let chars = key == "return" ? "\r" : key
             let mods = parts.count > 1 ? parts[1] : ""
             var flags: NSEvent.ModifierFlags = []
             if mods.contains("cmd") { flags.insert(.command) }
@@ -65,8 +87,15 @@ enum DevAutomation {
         case "setGlobal":
             // arg "toggleWindow=111" (key code, "" clears) with \u2303\u2325\u2318
             let kv = arg.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard kv.count == 2, !kv[0].isEmpty else { return }
             let name = KeyboardShortcuts.Name(kv[0])
-            let shortcut = Int(kv[1]).map { KeyboardShortcuts.Shortcut(KeyboardShortcuts.Key(rawValue: $0), modifiers: [.control, .option, .command]) }
+            let shortcut: KeyboardShortcuts.Shortcut?
+            if kv[1].isEmpty {
+                shortcut = nil
+            } else {
+                guard let code = UInt16(kv[1]) else { return }
+                shortcut = .init(KeyboardShortcuts.Key(rawValue: Int(code)), modifiers: [.control, .option, .command])
+            }
             KeyboardShortcuts.setShortcut(shortcut, for: name)
             FileHandle.standardError.write(Data("global \(kv[0]) = \(String(describing: KeyboardShortcuts.getShortcut(for: name)))\n".utf8))
         case "addLanguage":
@@ -75,17 +104,7 @@ enum DevAutomation {
             }
         case "bind":
             // arg "swap=k:cmd,opt"; validated like the recorder does
-            let kv = arg.split(separator: "=", maxSplits: 1).map(String.init)
-            let combo = kv[1].split(separator: ":").map(String.init)
-            var mods: KeyCombo.Modifiers = []
-            if combo.count > 1 {
-                if combo[1].contains("cmd") { mods.insert(.command) }
-                if combo[1].contains("shift") { mods.insert(.shift) }
-                if combo[1].contains("opt") { mods.insert(.option) }
-                if combo[1].contains("ctrl") { mods.insert(.control) }
-            }
-            if let action = InAppAction(rawValue: kv[0]) {
-                let new = KeyCombo(combo[0], mods)
+            if let (action, new) = parseBinding(arg) {
                 if let problem = ShortcutConflicts.conflict(for: new, action: action, bindings: d.app.settings.bindings) {
                     FileHandle.standardError.write(Data("bind rejected: \(problem)\n".utf8))
                 } else {
@@ -189,3 +208,5 @@ enum DevAutomation {
         }
     }
 }
+
+#endif

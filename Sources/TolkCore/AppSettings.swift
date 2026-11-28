@@ -64,10 +64,20 @@ public final class AppSettings {
 
     public func setTone(_ tone: Tone, for target: String) { tonePerTarget[target] = tone }
 
-    /// Pairs whose languages are all still enabled; the ⌘1…⌘9 slots map onto this list.
+    /// Pairs whose languages are all still enabled. Use `quickPair(at:)` for shortcut slots.
     public var activeQuickPairs: [LanguagePair] {
         let codes = Set(enabledLanguages.map(\.code))
-        return quickPairs.filter { ($0.source.map(codes.contains) ?? true) && codes.contains($0.target) }
+        return quickPairs.filter { Self.isEnabled($0, in: codes) }
+    }
+
+    public func quickPair(at slot: Int) -> LanguagePair? {
+        guard (0..<9).contains(slot), quickPairs.indices.contains(slot) else { return nil }
+        let pair = quickPairs[slot]
+        return Self.isEnabled(pair, in: Set(enabledLanguages.map(\.code))) ? pair : nil
+    }
+
+    private static func isEnabled(_ pair: LanguagePair, in codes: Set<String>) -> Bool {
+        (pair.source.map(codes.contains) ?? true) && codes.contains(pair.target)
     }
 
     public func resetBindings() { bindings = InAppAction.defaultBindings }

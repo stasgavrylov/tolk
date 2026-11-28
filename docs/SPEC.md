@@ -109,12 +109,20 @@ Agreed in the grilling session on project start; this file is the source of trut
 - Do not change translation/finder drafts, language choices, tone, or translation history.
 - Translation and punctuation share one pending in-place action. New requests cancel older AI results.
   Before pasting, verify the same app, focused field, selected range, selected text, and field value when
-  available. In-place actions fail closed when Accessibility cannot identify that selection; clipboard-only
-  capture remains available for opening a translation in Tolk. Moving on never pastes into a different field.
-- Fallback copying and in-place pasting share one clipboard transaction gate through restoration.
-  A queued operation can be cancelled; an already-posted copy or paste must finish its cleanup.
+  available. In-place actions stop when Accessibility cannot verify that selection. The Translate selection
+  shortcut also requires selected text from Accessibility; it never simulates Copy. Selection hotkeys and
+  the double-copy trigger skip fields that macOS identifies as secure. Double-copy uses clipboard text
+  and can still work when macOS does not expose the focused field.
+- In-place pastes share one clipboard transaction gate through restoration. Skip
+  the transaction if the clipboard cannot be backed up safely. Preserve existing privacy markers, ignore
+  concealed text on automatic reads, and mark temporary paste writes so compatible clipboard managers
+  can skip them.
+  A queued operation can be cancelled; an already-posted paste must finish its cleanup.
   Capture, paste, and double-copy reading wait for that gate. Restore only if the clipboard still has
   the observed change count; leave later clipboard versions alone.
+- Paste backs up the clipboard on a separate queue, then verifies the clipboard version and selection
+  again before writing. A slow clipboard provider can delay the paste, but backup reads do not run on
+  the main thread. The size cap applies after each format is read. Accessibility queries remain synchronous.
 
 ## Hotkeys
 - In-app (rebindable in Settings, conflict warnings):
