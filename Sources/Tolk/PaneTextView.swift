@@ -375,12 +375,19 @@ final class SuggestionPresenter: NSObject, NSPopoverDelegate {
         guard !selection.isEmpty else { NSSound.beep(); return }
         if textView.pane == .translation, translator.isTranslating || translator.isSmoothing { NSSound.beep(); return }
         guard translator.effectiveSource != nil else { NSSound.beep(); return }
+        if popover.isShown { popover.performClose(nil) }
         pane = textView.pane
         range = textView.selectedRange()
         revisionAtOpen = translator.translationRevision
         translator.requestSuggestions(pane: pane, selection: selection)
-        popover.contentViewController = NSHostingController(rootView: SuggestionsView(
+        let controller = NSHostingController(rootView: SuggestionsView(
             translator: translator, onPick: { [weak self] in self?.pick($0) }, onClose: { [weak self] in self?.close() }))
+        // Pre-size the hosting controller before showing: otherwise NSPopover anchors using an uninitialized placeholder height.
+        controller.sizingOptions = .preferredContentSize
+        let initialSize = controller.view.fittingSize
+        controller.preferredContentSize = initialSize
+        popover.contentViewController = controller
+        popover.contentSize = initialSize
         popover.show(relativeTo: textView.selectionRect(), of: textView, preferredEdge: .maxY)
     }
 

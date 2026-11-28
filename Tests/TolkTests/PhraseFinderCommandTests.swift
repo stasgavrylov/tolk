@@ -12,6 +12,21 @@ import TolkTestSupport
                         provider: provider, history: try HistoryStore(inMemory: true), pasteboard: pasteboard)
     }
 
+    @Test func switchScreenShortcutTogglesBetweenTranslateAndPhraseFinder() throws {
+        let app = try makeApp(provider: MockProvider())
+        let delegate = AppDelegate(app: app)
+        let item = NSMenuItem()
+        item.representedObject = InAppAction.switchScreen.rawValue
+        #expect(app.settings.bindings[.switchScreen] == KeyCombo("k", .command))
+        #expect(delegate.validateMenuItem(item))
+        #expect(app.screen == .translation)
+        delegate.performInAppAction(item)
+        #expect(app.screen == .phraseFinder)
+        #expect(delegate.validateMenuItem(item))
+        delegate.performInAppAction(item)
+        #expect(app.screen == .translation)
+    }
+
     @Test func theExistingPrimaryCommandSearchesTheActiveScreenWithoutTouchingTheTranslation() async throws {
         let provider = ControlledProvider()
         let app = try makeApp(provider: provider)

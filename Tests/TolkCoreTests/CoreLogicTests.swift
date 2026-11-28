@@ -305,6 +305,18 @@ import Testing
         #expect(AppSettings(defaults: defaults).quickPairs == pairs)
     }
 
+    @Test func newDefaultBindingDoesNotCollideWithExistingCustomShortcut() throws {
+        let suite = "tolk-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Simulate an older persisted config where ⌘K was already assigned to Swap.
+        let legacy: [InAppAction: KeyCombo] = [.swap: KeyCombo("k", .command)]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: "tolk.bindings")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.bindings[.swap] == KeyCombo("k", .command))
+        #expect(settings.bindings[.switchScreen] == nil)
+    }
+
     @Test func clearedBindingStaysClearedAfterRelaunch() {
         let defaults = UserDefaults(suiteName: "tolk-tests-\(UUID().uuidString)")!
         let first = AppSettings(defaults: defaults)

@@ -6,21 +6,21 @@ A small macOS app for translating text and finding the right phrase. It uses you
 
 ![Tolk translating a Ukrainian sentence into Dutch](docs/screenshots/translate.png)
 
-Type on the left; the translation appears on the right as you write. Choose a formal or informal tone, swap languages, or select a phrase to see alternatives. Pick a replacement and Tolk adjusts the rest of the sentence to fit.
+Type on the left, or paste or drop an image. The translation appears on the right as you write. Switch between Auto, Formal, and Informal tone above the translation, swap languages, or select a phrase to see alternatives. Pick a replacement and Tolk adjusts the rest of the sentence to fit. Narrow the window to stack the panes vertically and pin it on top beside another app.
 
-When you know what you mean but can't find the words, switch to **Find a phrase**. Describe the situation in any language and get a few expressions in your target language, with notes on when to use them.
+When you know what you mean but can't find the words, switch to **Find a phrase**. Describe the situation in any language, choose Auto, Formal, Informal, or Idiom style, and get natural expressions with usage notes and literal back-translations. Move through results with ↑ and ↓, press ↩ to copy a current result, or press ⌘T (when not assigned to another action) to open a phrase in Translate.
 
 ![Find a phrase suggesting Dutch expressions for being happy for someone](docs/screenshots/phrase-finder.png)
 
 ## What else it does
 
-- Detects the source language. Ukrainian, English, and Dutch are enabled by default. Add other languages in Settings.
-- Keeps a searchable local translation history. Star entries to find them later, delete them, or pause recording.
+- Detects the source language and reads text from pasted or dropped images locally with Apple Vision before translating. Ukrainian, English, and Dutch are enabled by default; add other languages in Settings.
+- Keeps a searchable local translation history. Open it with ⌘Y, move through entries with ↑ and ↓, press ↩ to restore, or star, delete, and pause recording.
 - Rebindable hotkeys cover translation, phrase finding, language-pair switching, suggestions, copying, and history. Optional global shortcuts translate selected text in other apps or replace it in place.
 - Fixes punctuation in selected text with ⌃⌥⌘P, without translating it.
 - Lets you choose separate models and reasoning levels for translation and phrase suggestions.
 - Shows local token counts in Settings → AI → Usage, including input, output, and per-model totals when the service reports them.
-- Supports light and dark appearances, a menu-bar icon, and hiding the Dock icon.
+- Supports light and dark appearances, a Keep on Top pin toggle, a menu-bar icon, and hiding the Dock icon.
 
 ## Download
 
@@ -85,6 +85,7 @@ Tolk uses the ChatGPT sign-in flow and service endpoint used by Codex. It isn't 
 | Action | Default |
 |---|---|
 | Translate / Find phrases | ⌘↩ |
+| Switch Translate / Find a phrase | ⌘K |
 | Swap languages and translate again | ⇧⌘S |
 | Quick language pairs | ⌘1…⌘9 |
 | Alternatives / idioms for selected text | ⌘E |
@@ -100,7 +101,7 @@ Rebind or clear shortcuts in Settings → Shortcuts. Other global shortcuts and 
 
 ## Your data
 
-Text you submit goes to OpenAI for translation, phrase suggestions, or punctuation correction. Tolk saves sign-in credentials in macOS Keychain and translation history locally on your Mac. You can pause or clear history in the app.
+Text you submit goes to OpenAI for translation, phrase suggestions, or punctuation correction. Pasted and dropped images stay on your Mac; Apple Vision reads their text locally and Tolk sends only the recognized text when you translate. Tolk saves sign-in credentials in macOS Keychain and translation history locally on your Mac. You can pause or clear history in the app.
 
 Usage stats cover Tolk requests on this Mac across signed-in accounts. Recording starts with this version; it doesn't recover earlier usage. These counts aren't account-wide billing, remaining quota, or dollar estimates.
 

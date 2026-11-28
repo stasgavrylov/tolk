@@ -233,6 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             screenItem.representedObject = screen.rawValue
             view.addItem(screenItem)
         }
+        view.addItem(actionItem(.switchScreen))
         view.addItem(.separator())
         view.addItem(actionItem(.history))
         menu.addItem(submenu(view, "View"))
@@ -333,6 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case .translate:
             if app.primaryActionRequiresSignIn { showSettings(tab: .ai) }
             else { app.performPrimaryAction() }
+        case .switchScreen: app.toggleScreen()
         case .swap: t.swap()
         case .suggestions:
             if let pane = main.registry.activePaneWithSelection() { main.presenter.present(from: pane) } else { NSSound.beep() }

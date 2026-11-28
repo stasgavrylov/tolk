@@ -47,10 +47,17 @@ public enum Prompts {
     ]
 
     /// Finds expressions from a description of the intended meaning, not text to translate.
-    public static func phraseFinder(target: Language, tone: Tone) -> String {
-        let register = tone == .auto
-            ? "Prefer natural, everyday expressions; include register variants when useful. Do not copy the register of the question itself."
-            : toneInstruction(tone)
+    public static func phraseFinder(target: Language, tone: PhraseStyle) -> String {
+        let register: String = switch tone {
+        case .auto:
+            "Prefer natural, everyday expressions; include register variants when useful. Do not copy the register of the question itself."
+        case .idiom:
+            "Focus on genuine idioms, figurative expressions, and proverbs native speakers use for this meaning. Never invent an idiom that does not exist; if fewer genuine idioms fit, fill the remaining slots with the closest natural expressions and note the difference."
+        case .formal:
+            toneInstruction(.formal)
+        case .informal:
+            toneInstruction(.informal)
+        }
         return """
         You are a phrase finder. The user describes a meaning, a feeling, a word, or a situation they want to express.
         Find 3–5 distinct, conventional expressions in \(target.name), ranked from the most fitting and natural.

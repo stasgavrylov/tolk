@@ -44,8 +44,11 @@ public final class AppSettings {
         historyPaused = load("historyPaused", false)
         hideDockIcon = load("hideDockIcon", false)
         let unbound = Set(load("unboundActions", [String]()))
-        bindings = InAppAction.defaultBindings.filter { !unbound.contains($0.key.rawValue) }
-            .merging(load("bindings", [:])) { _, stored in stored }
+        let stored: [InAppAction: KeyCombo] = load("bindings", [:])
+        let storedCombos = Set(stored.values)
+        bindings = InAppAction.defaultBindings.filter {
+            !unbound.contains($0.key.rawValue) && (stored[$0.key] != nil || !storedCombos.contains($0.value))
+        }.merging(stored) { _, saved in saved }
         doubleCopyTrigger = load("doubleCopyTrigger", false)
         lastSource = load("lastSource", nil)
         lastTarget = load("lastTarget", "en")

@@ -88,11 +88,13 @@ Agreed in the grilling session on project start; this file is the source of trut
   segmented control. Both screens retain their drafts, results, selections, and independent typing Undo
   during the session. Switching screens does not start a request.
 - One-shot search: describe a meaning, word, feeling, or situation in any language, then choose a target
-  language and Auto / Formal / Informal tone. Find phrases (or the existing ⌘↩ command) explicitly
+  language and Auto / Formal / Informal / Idiom style. Find phrases (or the existing ⌘↩ command) explicitly
   returns 3–5 natural expressions, not a literal translation or a conversation.
 - The selected target is authoritative, including when the description is already in that language.
-  Finder language/tone choices do not modify translation preferences. Uses the configured suggestions model.
-- Each option has a short meaning/usage note, Copy, and a Translate button that opens the phrase in
+  Finder language/style choices do not modify translation preferences. Uses the configured suggestions model.
+- Centered reading column (≤680 pt) with an explicit focusable result list (preserving multiline editing
+  in the description): ↑/↓ moves selection to reveal the literal back-translation (`≈ …`), Copy (↩ when
+  results are current), and Translate (⌘T when not bound to another action) to open the phrase in
   Translate. Notes use the description’s language, with English for ambiguous or mixed-language
   descriptions. The existing structured suggestions format is reused.
 - Editing the description, target, or tone cancels the pending search without starting another.
@@ -136,6 +138,7 @@ Agreed in the grilling session on project start; this file is the source of trut
   - Swap (⌘⇧S): swap languages, move translation into source, re-translate.
   - Quick pairs ⌘1…⌘9: editable list. Defaults: UK→EN, EN→UK, EN→NL, NL→EN.
     Saved custom lists are preserved; other pairs can be added manually.
+  - ⌘K switches between Translate and Find a phrase.
   - ⌘E suggestions, ⌘↩ translate / find phrases on the active screen (Stop while finding), ⌘Y history.
   - From Find a phrase, history switches to Translate; swap, quick pairs, phrase replacement, and
     Copy translation are disabled rather than modifying a hidden translation.

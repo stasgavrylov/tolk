@@ -186,6 +186,21 @@ import TolkTestSupport
         #expect(model.resultIsCurrent)
     }
 
+    @Test func idiomStyleRequestsGenuineIdiomsInPhraseFinder() async throws {
+        let provider = MockProvider { _ in
+            .init(chunks: [#"{"suggestions":[{"text":"Met je neus in de boter vallen","note":"Lucky timing.","back":"To fall with your nose in the butter"}]}"#])
+        }
+        let model = PhraseFinderModel(settings: makeSettings(), provider: provider)
+        model.targetLanguage = "nl"
+        model.tone = .idiom
+        model.query = "How do I say someone got really lucky?"
+        model.find()
+        #expect(await eventually { model.result != nil })
+        let instructions = try #require(provider.requests.first?.instructions)
+        #expect(instructions.contains("genuine idioms"))
+        #expect(instructions.contains("Never invent an idiom"))
+    }
+
     @Test func finderPreferencesDoNotMutateTranslationSettings() {
         let settings = makeSettings()
         settings.lastTarget = "nl"

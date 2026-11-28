@@ -8,7 +8,7 @@ public final class PhraseFinderModel {
     public struct Result: Equatable, Sendable {
         public let query: String
         public let targetLanguage: String
-        public let tone: Tone
+        public let tone: PhraseStyle
         public let items: [PhraseSuggestion]
     }
 
@@ -19,7 +19,7 @@ public final class PhraseFinderModel {
 
     public var query = "" { didSet { if query != oldValue { inputsChanged() } } }
     public var targetLanguage: String { didSet { if targetLanguage != oldValue { inputsChanged() } } }
-    public var tone: Tone = .auto { didSet { if tone != oldValue { inputsChanged() } } }
+    public var tone: PhraseStyle = .auto { didSet { if tone != oldValue { inputsChanged() } } }
     public private(set) var result: Result?
     public private(set) var failure: Failure?
     public private(set) var isSearching = false

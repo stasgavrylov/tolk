@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import KeyboardShortcuts
 import SwiftUI
 import Testing
 import TolkCore
@@ -256,33 +257,71 @@ import TolkTestSupport
         #expect(app.translator.translation == "Eerste")
     }
 
-    @Test func phraseFinderInlineToneAndTranslateJumpWorkAtNarrowWidth() async throws {
+    @Test func phraseFinderSpotlightSupportsIdiomStyleBackTranslationAndMultilineEditing() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let provider = ControlledProvider()
-        let app = try await makeApp(provider: provider)
+        let app = try await makeApp(provider: provider, pasteboard: board)
         app.finder.query = "How do I say I’m very happy for someone?"
         app.finder.targetLanguage = "nl"
         app.screen = .phraseFinder
         app.finder.find()
         #expect(await eventually { provider.requests.count == 1 })
-        provider.finish(0, text: #"{"suggestions":[{"text":"Wat fijn voor je!","note":"Warm and natural.","back":"How nice for you!"}]}"#)
+        provider.finish(0, text: #"{"suggestions":[{"text":"Wat fijn voor je!","note":"Warm and natural.","back":"How nice for you!"},{"text":"Ik ben zo blij voor je!","note":"Direct and heartfelt.","back":"I’m so genuinely happy and thrilled for you about this wonderful news!"}]}"#)
         #expect(await eventually { app.finder.result != nil })
 
         let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
         defer { controller.window.close() }
         controller.window.setContentSize(NSSize(width: 440, height: 560))
         controller.window.orderBack(nil)
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(160))
         #expect(controller.window.frame.width <= 442)
 
+        // Row 0 is selected by default and reveals its literal back-translation.
+        let back0 = try element("phraseBack-0", in: controller.window)
+        #expect((attribute("accessibilityValue", of: back0) as? String)?.contains("How nice for you!") == true)
+
+        // Selecting row 1 via its accessible control reveals its long back-translation and Copy/Translate actions.
+        let select1 = try element("phraseOption-1", in: controller.window)
+        #expect(try press(select1))
+        try #require(await eventually { elementIfPresent("phraseBack-1", in: controller.window) != nil })
+        try capture(controller.window, named: "finder-light-440-long-back")
+        #expect(try press(try element("phraseCopy-1", in: controller.window)))
+        #expect(board.string(forType: .string) == "Ik ben zo blij voor je!")
+
+        // Multiline editing in the description box keeps normal Return newline insertion even with results shown.
+        let description = try #require(controller.finderRegistry.source)
+        controller.window.makeFirstResponder(description)
+        description.setSelectedRange(NSRange(location: (description.string as NSString).length, length: 0))
+        description.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        description.insertText("More context", replacementRange: description.selectedRange())
+        #expect(description.string.hasSuffix("\nMore context"))
+        try #require(await eventually { !app.finder.resultIsCurrent && elementIfPresent("phraseFooterHint", in: controller.window) != nil })
+        let staleHint = try element("phraseFooterHint", in: controller.window)
+        #expect((attribute("accessibilityValue", of: staleHint) as? String)?.contains("↩ Copy") == false)
+
+        // Global shortcut lookup also detects ⌘T conflicts across every configured global hotkey.
+        let commandT = KeyboardShortcuts.Shortcut(.t, modifiers: .command)
+        #expect(!KeyboardShortcuts.Name.isAssigned(commandT, lookup: { _ in nil }))
+        #expect(KeyboardShortcuts.Name.isAssigned(commandT, lookup: { $0 == .toggleWindow ? commandT : nil }))
+        #expect(KeyboardShortcuts.Name.isAssigned(commandT, lookup: { $0 == .globalPairs.first ? commandT : nil }))
+
+        // User binding on ⌘T suppresses the Finder's ⌘T hint cleanly.
+        app.settings.bindings[.translate] = KeyCombo("t", .command)
+        try await Task.sleep(for: .milliseconds(50))
+        let suppressedHint = try element("phraseFooterHint", in: controller.window)
+        #expect((attribute("accessibilityValue", of: suppressedHint) as? String)?.contains("⌘T") == false)
+
+        // Idiom style is the 4th segment in the tone control.
         let tone = try element("phraseTone", in: controller.window)
         let buttons = descendants(tone).filter { attribute("accessibilityRole", of: $0) as? String == "AXRadioButton" }
-        #expect(buttons.count == 3)
-        #expect(try press(buttons[1]))
-        #expect(app.finder.tone == .formal)
+        #expect(buttons.count == 4)
+        #expect(try press(try #require(buttons.last)))
+        #expect(app.finder.tone == .idiom)
 
-        let jump = try element("phraseTranslate-0", in: controller.window)
+        let jump = try element("phraseTranslate-1", in: controller.window)
         #expect(try press(jump))
-        #expect(await eventually { app.screen == .translation && app.translator.sourceText == "Wat fijn voor je!" })
+        #expect(await eventually { app.screen == .translation && app.translator.sourceText == "Ik ben zo blij voor je!" })
         #expect(app.translator.sourceLanguage == "nl")
     }
 
@@ -1022,6 +1061,40 @@ import TolkTestSupport
         default: button.removeFromSuperview()
         }
         #expect(!button.recording)
+    }
+
+    @Test func alternativesPopoverAnchorsDirectlyUnderSelectionBeforeAndAfterLoading() async throws {
+        let provider = ControlledProvider()
+        let app = try await makeApp(provider: provider)
+        app.translator.load(text: "sss", source: .language("nl"), target: "en", translation: "sss")
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
+
+        let target = try #require(controller.registry.translation)
+        target.setSelectedRange(NSRange(location: 0, length: 3))
+        let selectionRect = target.selectionRect()
+        let screenSelection = controller.window.convertToScreen(target.convert(selectionRect, to: nil))
+
+        controller.presenter.present(from: target)
+        defer { controller.presenter.close() }
+        #expect(await eventually { provider.requests.count == 1 })
+        try await Task.sleep(for: .milliseconds(100))
+
+        let popoverWindow = try #require(NSApplication.shared.windows.first {
+            $0 !== controller.window && $0.isVisible && $0.className.contains("Popover")
+        })
+        // Before the fix, uninitialized NSHostingController sizing pushed the popover ~240–280 pt below the selection.
+        #expect(abs(popoverWindow.frame.maxY - screenSelection.minY) <= 32,
+                "Loading popover drifted from selection: maxY=\(popoverWindow.frame.maxY), selection minY=\(screenSelection.minY)")
+
+        provider.finish(0, text: #"{"suggestions":[{"text":"three S’s","note":"Neutral","back":"drie s’en"},{"text":"three lowercase s’s","note":"Specific","back":"drie kleine s’en"},{"text":"the letters sss","note":"Explicit","back":"de letters sss"},{"text":"a sequence of three s’s","note":"Sequence","back":"een reeks van drie s’en"}]}"#)
+        try #require(await eventually { if case .loaded = app.translator.suggestions { true } else { false } })
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(abs(popoverWindow.frame.maxY - screenSelection.minY) <= 32,
+                "Loaded popover drifted from selection: maxY=\(popoverWindow.frame.maxY), selection minY=\(screenSelection.minY)")
+        #expect(popoverWindow.frame.height > 200)
     }
 
     @Test func suggestionPopoverCanPickRowsBeyondSingleDigitShortcuts() async throws {

@@ -52,7 +52,7 @@ public struct KeyCombo: Codable, Hashable, Sendable {
 }
 
 public enum InAppAction: String, Codable, CaseIterable, Hashable, Sendable {
-    case translate, swap, suggestions, history, copyTranslation
+    case translate, switchScreen, swap, suggestions, history, copyTranslation
     case pair1, pair2, pair3, pair4, pair5, pair6, pair7, pair8, pair9
 
     public var pairIndex: Int? {
@@ -65,6 +65,7 @@ public enum InAppAction: String, Codable, CaseIterable, Hashable, Sendable {
     public var title: String {
         switch self {
         case .translate: "Translate / Find phrases"
+        case .switchScreen: "Switch Translate / Find a phrase"
         case .swap: "Swap languages"
         case .suggestions: "Suggest alternatives for selection"
         case .history: "Show history"
@@ -76,6 +77,7 @@ public enum InAppAction: String, Codable, CaseIterable, Hashable, Sendable {
     public var defaultCombo: KeyCombo {
         switch self {
         case .translate: KeyCombo("\r", .command)
+        case .switchScreen: KeyCombo("k", .command)
         case .swap: KeyCombo("s", [.command, .shift])
         case .suggestions: KeyCombo("e", .command)
         case .history: KeyCombo("y", .command)

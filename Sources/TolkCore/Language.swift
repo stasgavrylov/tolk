@@ -110,3 +110,16 @@ public enum Tone: String, Codable, CaseIterable, Sendable {
         }
     }
 }
+
+public enum PhraseStyle: String, Codable, CaseIterable, Sendable {
+    case auto, formal, informal, idiom
+
+    public var title: String {
+        switch self {
+        case .auto: "Auto"
+        case .formal: "Formal"
+        case .informal: "Informal"
+        case .idiom: "Idiom"
+        }
+    }
+}

@@ -130,10 +130,14 @@ final class AppState {
         case .translate:
             return screen == .translation ? !translator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 : finder.canSearch || finder.isSearching
-        case .history: return true
+        case .history, .switchScreen: return true
         case .copyTranslation: return screen == .translation && translator.canCopyTranslation
         default: return screen == .translation
         }
+    }
+
+    func toggleScreen() {
+        screen = screen == .translation ? .phraseFinder : .translation
     }
 
     func performPrimaryAction() {

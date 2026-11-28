@@ -12,6 +12,14 @@ extension KeyboardShortcuts.Name {
     static let globalPairs: [Self] = (1...9).map { Self("globalPair\($0)") }
 
     static var selectionReading: [Self] { [.translateSelection, .replaceSelection, .fixPunctuation] + globalPairs }
+    static var allGlobal: [Self] { [.toggleWindow] + selectionReading }
+
+    static func isAssigned(
+        _ shortcut: KeyboardShortcuts.Shortcut,
+        lookup: (Self) -> KeyboardShortcuts.Shortcut? = { KeyboardShortcuts.getShortcut(for: $0) }
+    ) -> Bool {
+        allGlobal.contains { lookup($0) == shortcut }
+    }
 }
 
 /// Reads and replaces the selected text in the frontmost app.

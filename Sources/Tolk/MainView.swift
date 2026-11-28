@@ -48,6 +48,7 @@ struct MainView: View {
             ToolbarItem(placement: .principal) {
                 ScreenSwitcher(selection: $app.screen, compact: compactToolbar)
                     .frame(width: compactToolbar ? 148 : 204, height: 28)
+                    .help(switchScreenHelp)
                     .accessibilityIdentifier("screenPicker")
             }
             .sharedBackgroundVisibility(.hidden)
@@ -163,6 +164,13 @@ struct MainView: View {
 
     // MARK: Language controls
 
+    private var switchScreenHelp: String {
+        if let shortcut = settings.bindings[.switchScreen] {
+            return "Switch between Translate and Find a phrase (\(shortcut.displayString))"
+        }
+        return "Switch between Translate and Find a phrase"
+    }
+
     private var sourceTitle: String {
         if let code = t.sourceLanguage ?? t.detected?.code { return settings.language(code).name }
         return "Detect language"
@@ -276,18 +284,23 @@ struct MainView: View {
     }
 }
 
-struct ToneSegmentedControl: View {
-    @Binding var selection: Tone
+struct StyleSegmentedControl<Option: Hashable>: View {
+    let title: String
+    let choices: [Option]
+    @Binding var selection: Option
+    let label: (Option) -> String
+    var helpText: String
+    var accessibilityPrefix: String
     var identifier: String
 
     var body: some View {
-        RoundedTabPicker(title: "Tone", choices: Tone.allCases, selection: $selection,
-                         fontSize: 11, horizontalPadding: 7, fillWidth: false,
-                         trackColor: Color.primary.opacity(0.05)) { $0.title }
+        RoundedTabPicker(title: title, choices: choices, selection: $selection,
+                         fontSize: 11, horizontalPadding: 6, fillWidth: false,
+                         trackColor: Color.primary.opacity(0.05), label: label)
             .frame(height: 24)
             .fixedSize()
-            .help("Formality of the translation, stored per target language")
-            .accessibilityLabel("Translation tone: \(selection.title)")
+            .help(helpText)
+            .accessibilityLabel("\(accessibilityPrefix): \(label(selection))")
             .accessibilityIdentifier(identifier)
     }
 }
@@ -331,7 +344,12 @@ private struct TranslationPane: View {
 
                 Spacer(minLength: 4)
 
-                ToneSegmentedControl(selection: Binding(get: { t.tone }, set: { t.tone = $0 }), identifier: "tone")
+                StyleSegmentedControl(title: "Tone", choices: Tone.allCases,
+                                      selection: Binding(get: { t.tone }, set: { t.tone = $0 }),
+                                      label: \.title,
+                                      helpText: "Formality of the translation, stored per target language",
+                                      accessibilityPrefix: "Translation tone",
+                                      identifier: "tone")
             }
             .padding(.leading, stacked ? 16 : 24)
             .padding(.trailing, 16)

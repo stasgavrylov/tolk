@@ -273,7 +273,7 @@ private struct ShortcutSettings: View {
     var body: some View {
         Form {
             Section("In the Tolk window") {
-                ForEach([InAppAction.translate, .swap, .suggestions, .copyTranslation, .history], id: \.self) { action in
+                ForEach([InAppAction.translate, .switchScreen, .swap, .suggestions, .copyTranslation, .history], id: \.self) { action in
                     InAppShortcutRow(action: action, settings: settings, conflict: $conflict)
                 }
                 if let conflict { Text(conflict).foregroundStyle(.red).font(.caption) }
