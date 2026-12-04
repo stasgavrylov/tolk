@@ -976,7 +976,7 @@ import TolkTestSupport
         let app = try await makeApp(provider: provider)
         app.translator.load(text: "Усе заспокоїлося.", source: .language("uk"), target: "en",
                             translation: "Everything has calmed down.")
-        app.translator.requestSuggestions(pane: .translation, selection: "Everything has calmed down.")
+        app.translator.requestPhraseAlternatives(selection: "Everything has calmed down.")
         try #require(await eventually { provider.requests.count == 1 })
         provider.finish(0, text: #"{"suggestions":[{"text":"Things have settled down.","note":"Нейтрально.","back":"Усе вляглося."},{"text":"Everything is back to normal.","note":"Розмовний вислів про повернення до звичного стану.","back":"Усе повернулося до норми."}]}"#)
         try #require(await eventually { if case .loaded = app.translator.suggestions { true } else { false } })
@@ -1022,12 +1022,12 @@ import TolkTestSupport
         #expect(app.translator.translation == "Everything has calmed down.")
         #expect(try press(element("suggestion-1", in: window)))
         #expect(picked?.text == "Things are normal again.")
-        app.translator.requestSuggestions(pane: .source, selection: "Усе заспокоїлося.")
+        app.translator.requestTranslationAlternatives()
         try #require(await eventually { provider.requests.count == 4 })
         provider.finish(3, text: #"{"suggestions":[{"text":"Things have settled down.","note":"Нейтрально.","back":"Усе вляглося."}]}"#)
-        try #require(await eventually { if case .loaded = app.translator.suggestions { true } else { false } })
+        try #require(await eventually { if case .loaded(.translation, _) = app.translator.suggestions { true } else { false } })
         try await Task.sleep(for: .milliseconds(100))
-        #expect(!descendants(window).contains { (attribute("accessibilityIdentifier", of: $0) as? String)?.hasPrefix("suggestion-refresh-") == true })
+        _ = try element("suggestion-refresh-0", in: window)
         #expect(!window.isKeyWindow)
         #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmost)
     }
@@ -1102,7 +1102,7 @@ import TolkTestSupport
         let app = try await makeApp(provider: provider)
         app.translator.load(text: "Усе заспокоїлося.", source: .language("uk"), target: "en",
                             translation: "Everything has calmed down.")
-        app.translator.requestSuggestions(pane: .translation, selection: "Everything has calmed down.")
+        app.translator.requestPhraseAlternatives(selection: "Everything has calmed down.")
         try #require(await eventually { provider.requests.count == 1 })
         let suggestions = (1...10).map { ["text": "Alternative \($0)", "note": "", "back": ""] }
         let reply = try JSONEncoder().encode(["suggestions": suggestions])
@@ -1120,6 +1120,109 @@ import TolkTestSupport
         try await Task.sleep(for: .milliseconds(150))
         #expect(try press(element("suggestion-9", in: window)))
         #expect(picked?.text == "Alternative 10")
+    }
+
+    @Test func wholeTranslationAlternativesOpenWithoutSelectionAnchorToTranslationPaneAndReplaceWithoutSmoothing() async throws {
+        let provider = ControlledProvider()
+        let app = try await makeApp(provider: provider)
+        app.translator.load(text: "Привет, мир", source: .language("ru"), target: "nl", translation: "Hallo wereld")
+        app.translator.undoManager.removeAllActions()
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
+
+        let source = try #require(controller.registry.source)
+        let target = try #require(controller.registry.translation)
+        source.setSelectedRange(NSRange(location: 0, length: 0))
+        target.setSelectedRange(NSRange(location: 0, length: 0))
+
+        let anchorRect = target.translationAnchorRect()
+        let screenAnchor = controller.window.convertToScreen(target.convert(anchorRect, to: nil))
+
+        controller.presenter.presentTranslationAlternatives(from: target)
+        defer { controller.presenter.close() }
+        #expect(await eventually { provider.requests.count == 1 })
+        try await Task.sleep(for: .milliseconds(100))
+
+        let popoverWindow = try #require(NSApplication.shared.windows.first {
+            $0 !== controller.window && $0.isVisible && $0.className.contains("Popover")
+        })
+        #expect(abs(popoverWindow.frame.maxY - screenAnchor.minY) <= 32,
+                "Loading popover drifted from translation text: maxY=\(popoverWindow.frame.maxY), anchor minY=\(screenAnchor.minY)")
+
+        provider.finish(0, text: #"{"suggestions":[{"text":"Dag wereld","note":"Тепліше","back":"Добрий день, світе"},{"text":"Hoi wereld","note":"Неформально","back":"Привіт, світе"}]}"#)
+        try #require(await eventually { if case .loaded(.translation, _) = app.translator.suggestions { true } else { false } })
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(abs(popoverWindow.frame.maxY - screenAnchor.minY) <= 32)
+        #expect(try press(element("suggestion-1", in: popoverWindow)))
+        #expect(app.translator.translation == "Hoi wereld")
+        #expect(!app.translator.isSmoothing)
+        #expect(provider.requests.count == 1)
+        try await Task.sleep(for: .milliseconds(100))
+        _ = try element("undoEdit", in: controller.window)
+        app.translator.undoManager.undo()
+        #expect(app.translator.translation == "Hallo wereld")
+    }
+
+    @Test func suggestionPopoverFocusRestorationRespectsReopenClickAwayAndHistory() async throws {
+        let provider = ControlledProvider()
+        let app = try await makeApp(provider: provider)
+        app.translator.load(text: "Привет, мир", source: .language("ru"), target: "nl", translation: "Hallo wereld")
+        let controller = MainWindowController(app: app, autosaveName: nil, openSettings: {})
+        defer { controller.window.close() }
+        controller.window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
+
+        let source = try #require(controller.registry.source)
+        let target = try #require(controller.registry.translation)
+
+        // 1. Escape / plain close restores sourcePane when nothing else claimed focus (firstResponder == window).
+        controller.window.makeFirstResponder(source)
+        controller.presenter.presentTranslationAlternatives(from: target)
+        try #require(await eventually { provider.requests.count == 1 })
+        controller.window.makeFirstResponder(nil) // simulates window losing responder on popover close
+        #expect(controller.window.firstResponder === controller.window)
+        controller.presenter.close()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(controller.window.firstResponder === source)
+
+        // 2. Click-away to translationPane must NOT yank focus back to sourcePane.
+        controller.window.makeFirstResponder(source)
+        controller.presenter.presentTranslationAlternatives(from: target)
+        try #require(await eventually { provider.requests.count == 2 })
+        controller.window.makeFirstResponder(target)
+        controller.presenter.close()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(controller.window.firstResponder === target)
+
+        // 3. Reopening while shown cancels pending focus-restore from the old popover and keeps the new popover open.
+        controller.window.makeFirstResponder(source)
+        controller.presenter.presentTranslationAlternatives(from: target)
+        try #require(await eventually { provider.requests.count == 3 })
+        controller.presenter.presentTranslationAlternatives(from: target)
+        try #require(await eventually { provider.requests.count == 4 })
+        try await Task.sleep(for: .milliseconds(80))
+        let reopenedPopover = NSApplication.shared.windows.first {
+            $0 !== controller.window && $0.isVisible && $0.className.contains("Popover")
+        }
+        #expect(reopenedPopover != nil)
+        #expect(app.translator.suggestions == .loading(target: .translation))
+
+        // 4. Opening History closes an open alternatives popover.
+        app.showHistory = true
+        try #require(await eventually { app.translator.suggestions == .idle })
+        controller.presenter.close()
+    }
+
+    @Test func suggestionKeyboardNavigationResolvesReturnForListPickAndRefreshFocus() {
+        #expect(SuggestionKeyboard.returnAction(focus: .list, selectedIndex: 1, count: 3) == .pick(1))
+        #expect(SuggestionKeyboard.returnAction(focus: .pick(2), selectedIndex: 0, count: 3) == .pick(2))
+        #expect(SuggestionKeyboard.returnAction(focus: .refresh(2), selectedIndex: 0, count: 3) == .refresh(2))
+        #expect(SuggestionKeyboard.returnAction(focus: .list, selectedIndex: 0, count: 0) == nil)
+        #expect(SuggestionKeyboard.shortcutRangeLabel(count: 1) == "1")
+        #expect(SuggestionKeyboard.shortcutRangeLabel(count: 5) == "1–5")
+        #expect(SuggestionKeyboard.shortcutRangeLabel(count: 12) == "1–9")
     }
 
     @Test func closingALoadedPopoverCancelsItsPendingRowRefresh() async throws {

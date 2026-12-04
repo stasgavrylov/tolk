@@ -201,6 +201,28 @@ final class PaneTextView: NSTextView {
         return rect.isEmpty ? NSRect(x: rect.minX, y: rect.minY, width: 1, height: max(rect.height, 16)) : rect
     }
 
+    /// Screen-independent rect of the visible translation text for anchoring whole-translation alternatives.
+    func translationAnchorRect() -> NSRect {
+        guard let layoutManager, let textContainer else { return visibleRect }
+        layoutManager.ensureLayout(for: textContainer)
+        var rect = layoutManager.usedRect(for: textContainer)
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        let visible = visibleRect
+        if !visible.isEmpty {
+            let clamped = rect.intersection(visible)
+            if !clamped.isNull && !clamped.isEmpty {
+                let maxHeight = max(visible.height * 0.45, 40)
+                rect = NSRect(x: clamped.minX, y: clamped.minY,
+                              width: max(clamped.width, 1), height: min(clamped.height, maxHeight))
+            } else {
+                rect = NSRect(x: visible.minX + textContainerOrigin.x, y: visible.minY + textContainerOrigin.y,
+                              width: max(visible.width - textContainerOrigin.x * 2, 1), height: 24)
+            }
+        }
+        return rect.isEmpty ? NSRect(x: rect.minX, y: rect.minY, width: 1, height: max(rect.height, 16)) : rect
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !placeholder.isEmpty else { return }
@@ -212,17 +234,11 @@ final class PaneTextView: NSTextView {
     }
 }
 
-/// Tracks both pane text views so menu commands (⌘E) can find the selection.
+/// Tracks both pane text views so menu commands can focus or anchor popovers on them.
 @MainActor
 final class PaneRegistry {
     weak var source: PaneTextView?
     weak var translation: PaneTextView?
-
-    /// The pane the user is working in: the focused one, else the one with a selection.
-    func activePaneWithSelection() -> PaneTextView? {
-        if let focused = NSApp.keyWindow?.firstResponder as? PaneTextView, focused.selectedRange().length > 0 { return focused }
-        return [translation, source].compactMap { $0 }.first { $0.interactionEnabled && $0.selectedRange().length > 0 }
-    }
 
     func focusEditor() {
         guard let source, source.interactionEnabled else { return }
@@ -346,14 +362,18 @@ struct PaneEditor: NSViewRepresentable {
     }
 }
 
-/// Shows the alternatives popover anchored at the selection.
+/// Shows the alternatives popover anchored to the translation pane or a selected phrase.
 @MainActor
 final class SuggestionPresenter: NSObject, NSPopoverDelegate {
     private let translator: TranslatorModel
     private let popover = NSPopover()
     private var range = NSRange(location: NSNotFound, length: 0)
-    private var pane: Pane = .translation
+    private var target: SuggestionTarget = .translation
     private var revisionAtOpen = 0
+    private weak var hostWindow: NSWindow?
+    private weak var previousFirstResponder: NSResponder?
+    private var focusRestoreTask: Task<Void, Never>?
+    private var isReplacingPopover = false
 
     init(translator: TranslatorModel) {
         self.translator = translator
@@ -363,23 +383,56 @@ final class SuggestionPresenter: NSObject, NSPopoverDelegate {
         popover.delegate = self
     }
 
+    /// ⌘E: open whole-translation alternatives anchored to the translation pane without requiring a selection.
+    func presentTranslationAlternatives(from textView: PaneTextView) {
+        guard translator.canSuggestAlternatives else { NSSound.beep(); return }
+        prepareForPresentation(from: textView)
+        target = .translation
+        range = NSRange(location: NSNotFound, length: 0)
+        revisionAtOpen = translator.translationRevision
+        translator.requestTranslationAlternatives()
+        showPopover(relativeTo: textView.translationAnchorRect(), of: textView)
+    }
+
     /// Mouse selection in the translation pane: open quietly for a word or phrase, ignore anything else.
     func presentForMouseSelection(from textView: PaneTextView) {
         guard PhraseSuggestion.opensOnSelection(textView.selectedText),
-              !translator.isTranslating, !translator.isSmoothing, translator.effectiveSource != nil else { return }
+              translator.canSuggestAlternatives, translator.effectiveSource != nil else { return }
         present(from: textView)
     }
 
     func present(from textView: PaneTextView) {
         let selection = textView.selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !selection.isEmpty else { NSSound.beep(); return }
-        if textView.pane == .translation, translator.isTranslating || translator.isSmoothing { NSSound.beep(); return }
-        guard translator.effectiveSource != nil else { NSSound.beep(); return }
-        if popover.isShown { popover.performClose(nil) }
-        pane = textView.pane
+        guard !selection.isEmpty, textView.pane == .translation, translator.canSuggestAlternatives,
+              translator.effectiveSource != nil else { NSSound.beep(); return }
+        prepareForPresentation(from: textView)
+        target = .phrase(selection)
         range = textView.selectedRange()
         revisionAtOpen = translator.translationRevision
-        translator.requestSuggestions(pane: pane, selection: selection)
+        translator.requestPhraseAlternatives(selection: selection)
+        showPopover(relativeTo: textView.selectionRect(), of: textView)
+    }
+
+    private func prepareForPresentation(from textView: PaneTextView) {
+        cancelFocusRestore()
+        if popover.isShown {
+            // Preserve the original host responder across an in-place reopen without scheduling focus restoration.
+            isReplacingPopover = true
+            popover.performClose(nil)
+            isReplacingPopover = false
+        } else {
+            hostWindow = textView.window
+            previousFirstResponder = textView.window?.firstResponder
+        }
+    }
+
+    private func cancelFocusRestore() {
+        focusRestoreTask?.cancel()
+        focusRestoreTask = nil
+    }
+
+    private func showPopover(relativeTo rect: NSRect, of textView: PaneTextView) {
+        if hostWindow == nil { hostWindow = textView.window }
         let controller = NSHostingController(rootView: SuggestionsView(
             translator: translator, onPick: { [weak self] in self?.pick($0) }, onClose: { [weak self] in self?.close() }))
         // Pre-size the hosting controller before showing: otherwise NSPopover anchors using an uninitialized placeholder height.
@@ -388,19 +441,18 @@ final class SuggestionPresenter: NSObject, NSPopoverDelegate {
         controller.preferredContentSize = initialSize
         popover.contentViewController = controller
         popover.contentSize = initialSize
-        popover.show(relativeTo: textView.selectionRect(), of: textView, preferredEdge: .maxY)
+        popover.show(relativeTo: rect, of: textView, preferredEdge: .maxY)
     }
 
     func pickForDev(_ suggestion: PhraseSuggestion) { pick(suggestion) }
 
     private func pick(_ suggestion: PhraseSuggestion) {
-        switch pane {
+        guard translator.translationRevision == revisionAtOpen else { NSSound.beep(); close(); return }
+        switch target {
         case .translation:
-            guard translator.translationRevision == revisionAtOpen else { NSSound.beep(); close(); return }
+            translator.applyTranslationAlternative(suggestion)
+        case .phrase:
             translator.applySuggestion(suggestion, range: range)
-        case .source:
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(suggestion.text, forType: .string)
         }
         close()
     }
@@ -412,6 +464,22 @@ final class SuggestionPresenter: NSObject, NSPopoverDelegate {
     nonisolated func popoverDidClose(_ notification: Notification) {
         MainActor.assumeIsolated {
             translator.dismissSuggestions()
+            cancelFocusRestore()
+            guard !isReplacingPopover else { return }
+            let window = hostWindow
+            let previous = previousFirstResponder
+            hostWindow = nil
+            previousFirstResponder = nil
+            guard let window, let previous else { return }
+            focusRestoreTask = Task { @MainActor [weak self, weak window, weak previous] in
+                await Task.yield()
+                guard let self, !Task.isCancelled, !self.popover.isShown,
+                      let window, let previous, window.isVisible else { return }
+                // Only restore when nothing else (e.g. translationPane or HistorySearchField) claimed focus.
+                if window.firstResponder === window || window.firstResponder == nil {
+                    window.makeFirstResponder(previous)
+                }
+            }
         }
     }
 }

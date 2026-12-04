@@ -270,18 +270,18 @@ import TolkTestSupport
         #expect(recorded.count == 1)
     }
 
-    @Test func translationSuggestionsUseStructuredRequestAndExcludeSelection() async throws {
+    @Test func phraseSuggestionsUseStructuredRequestAndExcludeSelection() async throws {
         let json = #"{"suggestions":[{"text":"Hallo","note":"n","back":"b"},{"text":"Hoi","note":"неформально","back":"привет"}]}"#
         let (m, p) = make { req in req.format == nil ? .init(chunks: ["Hallo wereld"]) : .init(chunks: [json]) }
         m.sourceLanguage = "ru"
         m.targetLanguage = "nl"
         m.sourceText = "Привет, мир"
         #expect(await eventually { m.translation == "Hallo wereld" && !m.isTranslating })
-        m.requestSuggestions(pane: .translation, selection: " Hallo ")
+        m.requestPhraseAlternatives(selection: " Hallo ")
         #expect(await eventually {
             if case .loaded = m.suggestions { true } else { false }
         })
-        #expect(m.suggestions == .loaded(pane: .translation, selection: "Hallo",
+        #expect(m.suggestions == .loaded(target: .phrase("Hallo"),
                                          items: [PhraseSuggestion(text: "Hoi", note: "неформально", back: "привет")]))
         let req = p.requests[1]
         #expect(req.format?.name == "suggestions")
@@ -290,15 +290,87 @@ import TolkTestSupport
         #expect(req.instructions.contains("usage note in Russian"))
     }
 
-    @Test func sourceSuggestionsAskForIdioms() async {
-        let (m, p) = make { req in req.format == nil ? .init(chunks: ["x"]) : .init(chunks: [#"{"suggestions":[]}"#]) }
-        m.sourceLanguage = "ru"
-        m.targetLanguage = "nl"
-        m.sourceText = "Не вешай нос"
-        #expect(await eventually { !m.isTranslating && !p.requests.isEmpty })
-        m.requestSuggestions(pane: .source, selection: "вешай нос")
-        #expect(await eventually { m.suggestions == .loaded(pane: .source, selection: "вешай нос", items: []) })
-        #expect(p.requests.last?.instructions.contains("native Dutch speaker") == true)
+    @Test func translationAlternativesRequestWholeTranslationAndExcludeCurrentOutput() async throws {
+        let json = #"{"suggestions":[{"text":"Hallo wereld","note":"same","back":"привет мир"},{"text":"Dag wereld","note":"тепліше","back":"добрий день, світе"}]}"#
+        let (m, p) = make { _ in .init(chunks: [json]) }
+        m.load(text: "Привет, мир", source: .language("ru"), target: "nl", translation: "Hallo wereld")
+        m.requestTranslationAlternatives()
+        #expect(await eventually {
+            if case .loaded = m.suggestions { true } else { false }
+        })
+        #expect(m.suggestions == .loaded(target: .translation,
+                                         items: [PhraseSuggestion(text: "Dag wereld", note: "тепліше", back: "добрий день, світе")]))
+        let req = try #require(p.requests.first)
+        #expect(req.model == m.settings.suggestionsModel)
+        #expect(req.format?.name == "suggestions")
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(req.input.utf8))
+        #expect(fields == ["sourceText": "Привет, мир", "translation": "Hallo wereld"])
+        #expect(req.instructions.contains("Russian"))
+        #expect(req.instructions.contains("Dutch"))
+    }
+
+    @Test func translationAlternativesWorkWhenSourceLanguageWasNotDetected() async throws {
+        let json = #"{"suggestions":[{"text":"Hey there","note":"Casual","back":"Hey"}]}"#
+        let (m, p) = make { _ in .init(chunks: [json]) }
+        m.load(text: "123", source: .detect, target: "en", translation: "Hello")
+        #expect(m.effectiveSource == nil)
+        m.requestTranslationAlternatives()
+        #expect(await eventually {
+            if case .loaded(.translation, let items) = m.suggestions { items.map(\.text) == ["Hey there"] } else { false }
+        })
+        let req = try #require(p.requests.first)
+        #expect(req.instructions.contains("source text"))
+    }
+
+    @Test func translationAlternativesAreIgnoredWhenEmptyOrBusy() async throws {
+        let (m, p) = make { _ in .init(chunks: ["Hallo"], delay: .milliseconds(200)) }
+        m.requestTranslationAlternatives()
+        #expect(m.suggestions == .idle)
+        #expect(p.requests.isEmpty)
+
+        m.settings.liveTranslation = false
+        m.userEditedTranslation("Manual translation without source")
+        #expect(!m.canSuggestAlternatives)
+        m.requestTranslationAlternatives()
+        #expect(m.suggestions == .idle)
+        #expect(p.requests.isEmpty)
+
+        m.load(text: "Привет", source: .language("ru"), target: "nl", translation: "Hallo")
+        m.translateNow()
+        try #require(await eventually { m.isTranslating && p.requests.count == 1 })
+        m.requestTranslationAlternatives()
+        #expect(m.suggestions == .idle)
+        #expect(p.requests.count == 1)
+        m.stop()
+    }
+
+    @Test func applyingTranslationAlternativeReplacesDirectlyWithoutSmoothingAndSupportsSingleUndoAndHistory() async {
+        let (m, p) = make()
+        var recorded: [HistoryCandidate] = []
+        m.recordHistory = { recorded.append($0) }
+        m.load(text: "Привет, мир", source: .language("ru"), target: "nl", translation: "Hallo wereld")
+        m.undoManager.removeAllActions()
+        let beforeRev = m.translationRevision
+
+        m.applyTranslationAlternative(PhraseSuggestion(text: "Dag wereld", note: "тепліше", back: "привет"))
+
+        #expect(m.translation == "Dag wereld")
+        #expect(!m.isSmoothing)
+        #expect(!m.translationIsPartial)
+        #expect(m.translationRevision == beforeRev + 1)
+        #expect(m.suggestions == .idle)
+        #expect(p.requests.isEmpty)
+        #expect(m.undoManager.canUndo)
+        #expect(m.undoManager.undoActionName == "Replace Translation")
+        #expect(await eventually { recorded.count == 1 })
+        #expect(recorded[0].translation == "Dag wereld")
+
+        m.undoManager.undo()
+        #expect(m.translation == "Hallo wereld")
+        #expect(!m.undoManager.canUndo)
+        m.undoManager.redo()
+        #expect(m.translation == "Dag wereld")
+        #expect(p.requests.isEmpty)
     }
 
     @Test func restoringHistoryCanUndoBothPanesAndLanguagesWithoutRetranslating() {

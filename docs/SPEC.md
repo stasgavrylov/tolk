@@ -27,7 +27,7 @@ Agreed in the grilling session on project start; this file is the source of trut
 - Usage shows **Today / All time** input, output, and total tokens, plus totals by requested model.
   Cached input and reasoning output appear when reported; they are subsets, not additional tokens.
   Partially reported breakdowns are labeled; missing or invalid reports never masquerade as zero usage.
-- Accounting lives in the shared Codex client and covers translation, alternatives, idioms, sentence
+- Accounting lives in the shared Codex client and covers translation, translation and phrase alternatives, sentence
   adjustment, phrase finding, and punctuation correction. Each logical request is counted once, including
   a 401 retry or duplicate terminal events. Failed/incomplete responses may still report spent tokens; interrupted requests without
   metadata remain unknown. Attempts blocked before a network request do not count.
@@ -66,22 +66,24 @@ Agreed in the grilling session on project start; this file is the source of trut
   labeled, and copying is unavailable while translation or sentence adjustment is running.
 - Failures preserve both texts. Expired sessions offer Sign in, not repeated Retry.
 
-## Phrase suggestions
+## Translation and phrase suggestions
+- Press ⌘E (without selecting text) when a translation is ready → popover anchored to the **translation**
+  pane with ~5 distinct alternative translations of the full source text (phrasing, idioms, register variants).
+  Navigate with ↑/↓ + ↩, press 1–9, or click to replace the translation directly (no smoothing pass) as one
+  undoable edit (`Replace Translation`), or press ⎋ to close and return focus to the editor.
 - Select a word or phrase (up to 12 words) in the **translation** pane with the mouse (drag, double/triple
-  click, shift-click), or any selection + ⌘E → popover with ~5 alternatives for exactly the selection
+  click, shift-click) → popover with ~5 alternatives for exactly the selection
   (synonyms, idioms, register variants). Each: replacement, short note, back-translation.
-  Clicking replaces the selection and the rest of the sentence is re-smoothed to stay grammatical.
-  Replacement plus adjustment is one undoable edit. If adjustment fails, keep the replacement and
+  Clicking or pressing ↩ / 1–9 replaces the selection and the rest of the sentence is re-smoothed to stay
+  grammatical. Replacement plus adjustment is one undoable edit. If adjustment fails, keep the replacement and
   offer Retry adjustment and Undo; retry must not translate the source again.
-- Each translation alternative has a small **Another like this** button, visible on hover or keyboard
-  focus. It requests one new option anchored to that row's original meaning and style, with a new note
-  and back-translation. Refreshing never applies a phrase or changes the other rows. Previously shown
-  wording is excluded for the current popover; punctuation-only changes do not count as new wording.
-  A pending row cannot start another refresh. Failure preserves its old option and allows retry.
+- Each alternative (whole-translation or phrase) has a small **Another like this** button, visible on hover,
+  selection, or keyboard focus. It requests one new option anchored to that row's original meaning and style,
+  with a new note and back-translation. Refreshing never applies an option or changes the other rows.
+  Previously shown wording is excluded for the current popover; punctuation-only changes do not count as new
+  wording. A pending row cannot start another refresh. Failure preserves its old option and allows retry.
   Closing the popover or changing the translation context cancels pending refreshes.
-- Select text in the **source** pane → ⌘E → idiomatic target-language equivalents with explanations
-  (does not modify the translation).
-- Notes are in the source language.
+- Notes are in the source language (or the language of the source text when undetected).
 
 ## Phrase finder
 - **Find a phrase** is a separate screen in the same window, beside **Translate** in a title-bar
@@ -159,7 +161,7 @@ Agreed in the grilling session on project start; this file is the source of trut
   history and returns focus to the editor without starting another translation.
 
 ## Out of scope for v1
-- API-key provider, glossary, whole-sentence alternatives dropdown, document translation, push/remote.
+- API-key provider, glossary, document translation, push/remote.
 
 ## Done criteria
 - App builds; tests pass; every feature above works end to end, verified live; every in-scope tracked task

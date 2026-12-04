@@ -13,7 +13,7 @@ import TolkTestSupport
         model.settings.liveTranslation = false
         model.load(text: "Усе заспокоїлося.", source: .language("uk"), target: "en",
                    translation: "Everything has calmed down.")
-        model.requestSuggestions(pane: .translation, selection: "Everything has calmed down.")
+        model.requestPhraseAlternatives(selection: "Everything has calmed down.")
         try #require(await eventually { provider.requests.count == 1 })
         provider.finish(0, text: initial)
         try #require(await eventually { if case .loaded = model.suggestions { true } else { false } })
@@ -21,7 +21,7 @@ import TolkTestSupport
     }
 
     private func items(_ model: TranslatorModel) throws -> [PhraseSuggestion] {
-        guard case .loaded(_, _, let items) = model.suggestions else {
+        guard case .loaded(_, let items) = model.suggestions else {
             throw LLMError.invalidResponse("Expected the existing suggestions to stay loaded")
         }
         return items
@@ -200,28 +200,47 @@ import TolkTestSupport
         #expect(model.suggestions == .idle)
         #expect(model.suggestionRefreshStates.isEmpty)
         provider.finish(1, text: replacement)
-        model.requestSuggestions(pane: .translation, selection: "Everything has calmed down.")
+        model.stop()
+        model.requestPhraseAlternatives(selection: "Everything has calmed down.")
         try #require(await eventually { provider.requests.last?.format?.name == "suggestions" })
         provider.finish(provider.requests.count - 1, text: initial)
         try #require(await eventually { if case .loaded = model.suggestions { true } else { false } })
         #expect(try items(model)[1].text == "Everything is back to normal.")
         #expect(model.suggestionRefreshStates.isEmpty)
         model.dismissSuggestions()
-        model.stop()
     }
 
-    @Test func invalidRowsAndSourcePaneDoNotStartRefreshRequests() async throws {
+    @Test func invalidRowsDoNotStartRefreshRequestsAndWholeTranslationAlternativesSupportRefresh() async throws {
         let (model, provider) = try await loaded()
         model.refreshSuggestion(at: -1)
         model.refreshSuggestion(at: 3)
         #expect(model.suggestionRefreshStates.isEmpty)
         #expect(provider.requests.count == 1)
-        model.requestSuggestions(pane: .source, selection: "Усе заспокоїлося.")
+
+        model.requestTranslationAlternatives()
         try #require(await eventually { provider.requests.count == 2 })
         provider.finish(1, text: initial)
-        try #require(await eventually { if case .loaded = model.suggestions { true } else { false } })
-        model.refreshSuggestion(at: 0)
-        #expect(model.suggestionRefreshStates.isEmpty)
-        #expect(provider.requests.count == 2)
+        try #require(await eventually { if case .loaded(.translation, _) = model.suggestions { true } else { false } })
+
+        model.refreshSuggestion(at: 1)
+        try #require(await eventually { provider.requests.count == 3 })
+        let refreshReq = provider.requests[2]
+        #expect(refreshReq.format?.name == "similar_alternative")
+        let input = try JSONDecoder().decode(JSONValue.self, from: Data(refreshReq.input.utf8))
+        #expect(input["selection"] == nil)
+        #expect(input["sourceText"]?.stringValue == "Усе заспокоїлося.")
+        #expect(input["translation"]?.stringValue == "Everything has calmed down.")
+        #expect(input["original"]?["text"]?.stringValue == "Everything is back to normal.")
+        guard case .array(let excluded) = input["excluded"] else {
+            Issue.record("Whole-translation refresh must exclude the current translation and shown options")
+            return
+        }
+        #expect(excluded.contains(.string("Everything has calmed down.")))
+        #expect(excluded.contains(.string("Everything is back to normal.")))
+
+        provider.finish(2, text: replacement)
+        try #require(await eventually { model.suggestionRefreshStates.isEmpty })
+        #expect(try items(model)[1].text == "Things are normal again.")
+        #expect(model.translation == "Everything has calmed down.")
     }
 }

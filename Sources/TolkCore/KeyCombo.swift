@@ -67,7 +67,7 @@ public enum InAppAction: String, Codable, CaseIterable, Hashable, Sendable {
         case .translate: "Translate / Find phrases"
         case .switchScreen: "Switch Translate / Find a phrase"
         case .swap: "Swap languages"
-        case .suggestions: "Suggest alternatives for selection"
+        case .suggestions: "Suggest translation alternatives"
         case .history: "Show history"
         case .copyTranslation: "Copy translation"
         default: "Quick pair \((pairIndex ?? 0) + 1)"

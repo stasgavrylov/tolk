@@ -1,52 +1,138 @@
 import SwiftUI
 import TolkCore
 
+enum SuggestionKeyboard {
+    enum Focus: Hashable {
+        case list
+        case pick(Int)
+        case refresh(Int)
+    }
+
+    enum ReturnAction: Equatable {
+        case pick(Int)
+        case refresh(Int)
+    }
+
+    static func returnAction(focus: Focus?, selectedIndex: Int, count: Int) -> ReturnAction? {
+        guard count > 0 else { return nil }
+        switch focus {
+        case .refresh(let index) where index >= 0 && index < count:
+            return .refresh(index)
+        case .pick(let index) where index >= 0 && index < count:
+            return .pick(index)
+        case .list, nil:
+            return (selectedIndex >= 0 && selectedIndex < count) ? .pick(selectedIndex) : nil
+        default:
+            return nil
+        }
+    }
+
+    static func shortcutRangeLabel(count: Int) -> String {
+        let clamped = min(count, 9)
+        return clamped <= 1 ? "1" : "1–\(clamped)"
+    }
+}
+
 struct SuggestionsView: View {
     let translator: TranslatorModel
     let onPick: (PhraseSuggestion) -> Void
     let onClose: () -> Void
+    @State private var selectedIndex = 0
+    @FocusState private var focus: SuggestionKeyboard.Focus?
+
+    private var loadedItems: [PhraseSuggestion] {
+        if case .loaded(_, let items) = translator.suggestions { return items }
+        return []
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             switch translator.suggestions {
             case .idle:
                 EmptyView()
-            case .loading(let pane, let selection):
-                header(pane: pane, selection: selection)
+            case .loading(let target):
+                header(target: target)
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Finding alternatives…").foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 6)
-            case .failed(let pane, let selection, let message):
-                header(pane: pane, selection: selection)
+            case .failed(let target, let message):
+                header(target: target)
                 Text(message).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            case .loaded(let pane, let selection, let items):
-                header(pane: pane, selection: selection)
+            case .loaded(let target, let items):
+                header(target: target)
                 if items.isEmpty {
                     Text("No alternatives found.").foregroundStyle(.secondary)
                 } else {
                     // Refresh replaces a fixed slot; wording must not be the row's identity.
                     ForEach(items.indices, id: \.self) { index in
                         SuggestionRow(item: items[index], index: index,
+                                      isSelected: index == selectedIndex,
+                                      focus: $focus,
                                       refreshState: translator.suggestionRefreshStates[index],
-                                      onRefresh: pane == .translation ? { translator.refreshSuggestion(at: index) } : nil,
+                                      onHoverSelect: { selectedIndex = index },
+                                      onRefresh: { translator.refreshSuggestion(at: index) },
                                       action: { onPick(items[index]) })
                     }
-                    Text(pane == .translation ? "Click to replace · the sentence is adjusted to fit" : "Click to copy")
+                    let shortcuts = SuggestionKeyboard.shortcutRangeLabel(count: items.count)
+                    Text(target == .translation
+                         ? "↑↓ Select · ↩ or \(shortcuts) Replace · ⎋ Close"
+                         : "↑↓ Select · ↩ or \(shortcuts) Replace · sentence adjusted")
                         .font(.caption).foregroundStyle(.tertiary)
                 }
             }
         }
         .padding(12)
         .frame(width: 380, alignment: .leading)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focus, equals: .list)
+        .onAppear { focus = .list }
+        .onChange(of: loadedItems.count) { _, count in
+            selectedIndex = 0
+            if count > 0 { focus = .list }
+        }
+        .onChange(of: focus) { _, newFocus in
+            switch newFocus {
+            case .pick(let index), .refresh(let index):
+                if loadedItems.indices.contains(index) { selectedIndex = index }
+            case .list, nil:
+                break
+            }
+        }
+        .onKeyPress(.downArrow) { moveSelection(by: 1) }
+        .onKeyPress(.upArrow) { moveSelection(by: -1) }
+        .onKeyPress(.return) { handleReturn() }
+        .onExitCommand { onClose() }
     }
 
-    private func header(pane: Pane, selection: String) -> some View {
+    private func moveSelection(by delta: Int) -> KeyPress.Result {
+        guard !loadedItems.isEmpty else { return .ignored }
+        selectedIndex = HistoryNavigation.nextIndex(current: selectedIndex, delta: delta, count: loadedItems.count)
+        focus = .list
+        return .handled
+    }
+
+    private func handleReturn() -> KeyPress.Result {
+        guard let action = SuggestionKeyboard.returnAction(focus: focus, selectedIndex: selectedIndex, count: loadedItems.count)
+        else { return .ignored }
+        switch action {
+        case .pick(let index): onPick(loadedItems[index])
+        case .refresh(let index): translator.refreshSuggestion(at: index)
+        }
+        return .handled
+    }
+
+    private func header(target: SuggestionTarget) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(pane == .translation ? "Alternatives" : "How a native speaker would say it")
+            Text(target == .translation ? "Alternative translations" : "Alternatives")
                 .font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
-            Text(selection).font(.headline).lineLimit(2)
+            let preview = switch target {
+            case .translation: translator.translation
+            case .phrase(let selection): selection
+            }
+            if !preview.isEmpty { Text(preview).font(.headline).lineLimit(2) }
         }
     }
 }
@@ -54,12 +140,12 @@ struct SuggestionsView: View {
 private struct SuggestionRow: View {
     let item: PhraseSuggestion
     let index: Int
+    let isSelected: Bool
+    let focus: FocusState<SuggestionKeyboard.Focus?>.Binding
     let refreshState: SuggestionRefreshState?
+    let onHoverSelect: () -> Void
     let onRefresh: (() -> Void)?
     let action: () -> Void
-    @State private var hovering = false
-    @FocusState private var focusedControl: Control?
-    private enum Control: Hashable { case pick, refresh }
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -78,8 +164,9 @@ private struct SuggestionRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .focused($focusedControl, equals: .pick)
+            .focused(focus, equals: .pick(index))
             .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: []) : nil)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("suggestion-\(index)")
 
             if let onRefresh {
@@ -99,20 +186,24 @@ private struct SuggestionRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .focused($focusedControl, equals: .refresh)
+                .focused(focus, equals: .refresh(index))
                 .disabled(refreshState == .loading)
                 .help("Another like this")
                 .accessibilityLabel("Another like this")
                 .accessibilityValue(refreshState == .loading ? "Refreshing" : "")
                 .accessibilityIdentifier("suggestion-refresh-\(index)")
-                .opacity(hovering || focusedControl != nil || refreshState != nil ? 1 : 0)
+                .opacity(isSelected || refreshState != nil ? 1 : 0)
                 .accessibilityHidden(false)
                 .padding(.top, 3).padding(.trailing, 8)
             }
         }
         .background(RoundedRectangle(cornerRadius: 6)
-            .fill(hovering || focusedControl != nil ? Color.accentColor.opacity(0.12) : .clear))
+            .fill(isSelected ? Color.accentColor.opacity(0.12) : .clear))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(isSelected ? Color.accentColor.opacity(0.28) : .clear))
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { over in
+            if over { onHoverSelect() }
+        }
     }
 }

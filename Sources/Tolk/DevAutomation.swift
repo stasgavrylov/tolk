@@ -129,7 +129,7 @@ enum DevAutomation {
                 tv.onMouseSelection?(tv)
             }
         case "pickSuggestion":
-            if case .loaded(_, _, let items) = t.suggestions, let i = Int(arg), items.indices.contains(i) {
+            if case .loaded(_, let items) = t.suggestions, let i = Int(arg), items.indices.contains(i) {
                 d.main.presenter.pickForDev(items[i])
             }
         case "setTarget": t.targetLanguage = arg
@@ -182,10 +182,10 @@ enum DevAutomation {
         var suggestions: [String: Any] = ["state": "idle"]
         switch t.suggestions {
         case .idle: break
-        case .loading(let pane, let sel): suggestions = ["state": "loading", "pane": "\(pane)", "selection": sel]
-        case .failed(let pane, let sel, let msg): suggestions = ["state": "failed", "pane": "\(pane)", "selection": sel, "error": msg]
-        case .loaded(let pane, let sel, let items):
-            suggestions = ["state": "loaded", "pane": "\(pane)", "selection": sel,
+        case .loading(let target): suggestions = ["state": "loading", "target": "\(target)"]
+        case .failed(let target, let msg): suggestions = ["state": "failed", "target": "\(target)", "error": msg]
+        case .loaded(let target, let items):
+            suggestions = ["state": "loaded", "target": "\(target)",
                            "items": items.map { ["text": $0.text, "note": $0.note, "back": $0.back] }]
         }
         let history = (try? d.app.history?.entries().prefix(5).map {

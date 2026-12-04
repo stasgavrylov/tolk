@@ -55,12 +55,12 @@ do {
     _ = try await timed("smooth '\(pick.text)'", LLMRequest(
         model: model, instructions: Prompts.smoothing(source: ru, target: nl),
         input: try Prompts.smoothingInput(sourceText: source, edit: replaced)))
-    let idioms = try await timed("idioms for 'вешай нос'", LLMRequest(
+    let fullAlts = try await timed("translation alternatives", LLMRequest(
         model: ModelChoice.suggestionsDefault,
-        instructions: Prompts.idioms(source: ru, target: nl, tone: .auto),
-        input: try Prompts.idiomsInput(sourceText: source, selection: "не вешай нос"),
+        instructions: Prompts.translationAlternatives(source: ru, target: nl, tone: .auto),
+        input: try Prompts.translationAlternativesInput(sourceText: source, translation: translation),
         format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema)))
-    print("  parsed \(try PhraseSuggestion.parse(idioms).count) idioms")
+    print("  parsed \(try PhraseSuggestion.parse(fullAlts, excluding: translation).count) translation alternatives")
     print("SMOKE OK")
 } catch {
     print("SMOKE FAILED: \(error.localizedDescription)")

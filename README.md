@@ -88,12 +88,12 @@ Tolk uses the ChatGPT sign-in flow and service endpoint used by Codex. It isn't 
 | Switch Translate / Find a phrase | ⌘K |
 | Swap languages and translate again | ⇧⌘S |
 | Quick language pairs | ⌘1…⌘9 |
-| Alternatives / idioms for selected text | ⌘E |
+| Alternative translations | ⌘E |
 | Copy translation | ⇧⌘C |
 | History | ⌘Y |
 | Fix punctuation in selected text (global) | ⌃⌥⌘P |
 
-Selecting a word or short phrase in the translation also opens alternatives. In Find a phrase, ⌘↩ stops a running search; translation-only commands are disabled. History takes you back to Translate.
+Press ⌘E to see alternative translations of the full text without selecting anything (pick with ↑/↓ + ↩ or 1–9, close with ⎋). Selecting a word or short phrase in the translation with the mouse opens phrase alternatives. In Find a phrase, ⌘↩ stops a running search; translation-only commands are disabled. History takes you back to Translate.
 
 Punctuation correction uses the translation model and keeps the text in its original language. It's for natural-language text, not a code formatter. It doesn't change translation drafts or add to translation history. In-place actions need macOS to identify the original selected text and range. If Tolk can't verify that selection, it won't paste.
 

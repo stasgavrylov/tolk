@@ -337,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case .switchScreen: app.toggleScreen()
         case .swap: t.swap()
         case .suggestions:
-            if let pane = main.registry.activePaneWithSelection() { main.presenter.present(from: pane) } else { NSSound.beep() }
+            if let pane = main.registry.translation { main.presenter.presentTranslationAlternatives(from: pane) } else { NSSound.beep() }
         case .history: app.showHistory.toggle()
         case .copyTranslation: app.copyTranslation()
         default: break

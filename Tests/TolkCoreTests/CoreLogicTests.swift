@@ -88,7 +88,7 @@ import Testing
 
     @Test func duplicateBindingIsReported() {
         let msg = ShortcutConflicts.conflict(for: KeyCombo("e", .command), action: .swap, bindings: bindings)
-        #expect(msg?.contains("Suggest alternatives") == true)
+        #expect(msg?.contains("Suggest translation alternatives") == true)
     }
 
     @Test func reservedAndModifierlessCombosAreRejected() {

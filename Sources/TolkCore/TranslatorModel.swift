@@ -3,11 +3,16 @@ import Observation
 
 public enum Pane: Sendable { case source, translation }
 
+public enum SuggestionTarget: Equatable, Sendable {
+    case translation
+    case phrase(String)
+}
+
 public enum SuggestionState: Equatable {
     case idle
-    case loading(pane: Pane, selection: String)
-    case loaded(pane: Pane, selection: String, items: [PhraseSuggestion])
-    case failed(pane: Pane, selection: String, message: String)
+    case loading(target: SuggestionTarget)
+    case loaded(target: SuggestionTarget, items: [PhraseSuggestion])
+    case failed(target: SuggestionTarget, message: String)
 }
 
 public enum SuggestionRefreshState: Equatable, Sendable {
@@ -92,6 +97,11 @@ public final class TranslatorModel {
 
     public var characterCount: Int { sourceText.count }
     public var canCopyTranslation: Bool { !translation.isEmpty && !isTranslating && !isSmoothing }
+    public var canSuggestAlternatives: Bool {
+        !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isTranslating && !isSmoothing
+    }
 
     public var translationIsCurrent: Bool {
         guard let completed else { return false }
@@ -456,65 +466,89 @@ public final class TranslatorModel {
 
     // MARK: Suggestions
 
-    public func requestSuggestions(pane: Pane, selection: String) {
+    public func requestTranslationAlternatives() {
+        guard canSuggestAlternatives else { return }
+        let currentTranslation = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = effectiveSource.map(settings.language)
+        let target = settings.language(targetLanguage)
+        do {
+            let request = LLMRequest(
+                model: settings.suggestionsModel,
+                instructions: Prompts.translationAlternatives(source: source, target: target, tone: tone),
+                input: try Prompts.translationAlternativesInput(sourceText: sourceText, translation: translation),
+                format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
+            startSuggestionRequest(target: .translation, excluding: currentTranslation, request: request)
+        } catch {
+            dismissSuggestions()
+            suggestions = .failed(target: .translation, message: error.localizedDescription)
+        }
+    }
+
+    public func requestPhraseAlternatives(selection: String) {
         let phrase = selection.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !phrase.isEmpty, let src = effectiveSource else { return }
-        if pane == .translation, translation.isEmpty { return }
+        guard !phrase.isEmpty, canSuggestAlternatives, let src = effectiveSource else { return }
+        let source = settings.language(src), target = settings.language(targetLanguage)
+        do {
+            let request = LLMRequest(
+                model: settings.suggestionsModel,
+                instructions: Prompts.alternatives(source: source, target: target, tone: tone),
+                input: try Prompts.alternativesInput(sourceText: sourceText, translation: translation, selection: phrase),
+                format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
+            startSuggestionRequest(target: .phrase(phrase), excluding: phrase, request: request)
+        } catch {
+            dismissSuggestions()
+            suggestions = .failed(target: .phrase(phrase), message: error.localizedDescription)
+        }
+    }
+
+    private func startSuggestionRequest(target: SuggestionTarget, excluding excluded: String, request: LLMRequest) {
         dismissSuggestions()
         let session = suggestionGeneration
-        suggestions = .loading(pane: pane, selection: phrase)
-        let source = settings.language(src), target = settings.language(targetLanguage)
-        let request: LLMRequest
-        do {
-            switch pane {
-            case .translation:
-                request = LLMRequest(
-                    model: settings.suggestionsModel,
-                    instructions: Prompts.alternatives(source: source, target: target, tone: tone),
-                    input: try Prompts.alternativesInput(sourceText: sourceText, translation: translation, selection: phrase),
-                    format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
-            case .source:
-                request = LLMRequest(
-                    model: settings.suggestionsModel,
-                    instructions: Prompts.idioms(source: source, target: target, tone: tone),
-                    input: try Prompts.idiomsInput(sourceText: sourceText, selection: phrase),
-                    format: StructuredFormat(name: "suggestions", schema: Prompts.suggestionSchema))
-            }
-        } catch {
-            suggestions = .failed(pane: pane, selection: phrase, message: error.localizedDescription)
-            return
-        }
+        suggestions = .loading(target: target)
         let provider = self.provider
         suggestionTask = Task { [weak self] in
             do {
                 let raw = try await provider.complete(request)
-                let items = try PhraseSuggestion.parse(raw, excluding: pane == .translation ? phrase : nil)
+                let items = try PhraseSuggestion.parse(raw, excluding: excluded)
                 guard !Task.isCancelled, let self, self.suggestionGeneration == session else { return }
                 self.originalSuggestions = items
                 self.shownSuggestions = Dictionary(
-                    (items.map(\.text) + [phrase]).map { (PhraseSuggestion.wordingKey($0), $0) },
+                    (items.map(\.text) + [excluded]).map { (PhraseSuggestion.wordingKey($0), $0) },
                     uniquingKeysWith: { first, _ in first })
-                self.suggestions = .loaded(pane: pane, selection: phrase, items: items)
+                self.suggestions = .loaded(target: target, items: items)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let self, self.suggestionGeneration == session else { return }
-                self.suggestions = .failed(pane: pane, selection: phrase, message: error.localizedDescription)
+                self.suggestions = .failed(target: target, message: error.localizedDescription)
             }
         }
     }
 
     public func refreshSuggestion(at index: Int) {
-        guard case .loaded(let pane, let selection, let items) = suggestions, pane == .translation,
+        guard case .loaded(let target, let items) = suggestions,
               items.indices.contains(index), originalSuggestions.indices.contains(index),
-              suggestionRefreshStates[index] != .loading, let src = effectiveSource else { return }
+              suggestionRefreshStates[index] != .loading else { return }
         let request: LLMRequest
         do {
-            request = LLMRequest(
-                model: settings.suggestionsModel,
-                instructions: Prompts.similarAlternative(source: settings.language(src),
-                                                         target: settings.language(targetLanguage), tone: tone),
-                input: try Prompts.similarAlternativeInput(sourceText: sourceText, translation: translation,
-                    selection: selection, original: originalSuggestions[index], excluded: shownSuggestions.values.sorted()),
-                format: StructuredFormat(name: "similar_alternative", schema: Prompts.suggestionSchema))
+            let targetLang = settings.language(targetLanguage)
+            let excluded = shownSuggestions.values.sorted()
+            switch target {
+            case .phrase(let selection):
+                guard let src = effectiveSource else { return }
+                request = LLMRequest(
+                    model: settings.suggestionsModel,
+                    instructions: Prompts.similarAlternative(source: settings.language(src), target: targetLang, tone: tone),
+                    input: try Prompts.similarAlternativeInput(sourceText: sourceText, translation: translation,
+                        selection: selection, original: originalSuggestions[index], excluded: excluded),
+                    format: StructuredFormat(name: "similar_alternative", schema: Prompts.suggestionSchema))
+            case .translation:
+                let sourceLang = effectiveSource.map(settings.language)
+                request = LLMRequest(
+                    model: settings.suggestionsModel,
+                    instructions: Prompts.similarTranslationAlternative(source: sourceLang, target: targetLang, tone: tone),
+                    input: try Prompts.similarTranslationAlternativeInput(sourceText: sourceText, translation: translation,
+                        original: originalSuggestions[index], excluded: excluded),
+                    format: StructuredFormat(name: "similar_alternative", schema: Prompts.suggestionSchema))
+            }
         } catch {
             suggestionRefreshStates[index] = .failed(message: error.localizedDescription)
             return
@@ -535,7 +569,7 @@ public final class TranslatorModel {
     }
 
     private func finishSuggestionRefresh(_ result: Result<[PhraseSuggestion], Error>, at index: Int, session: Int) {
-        guard suggestionGeneration == session, case .loaded(let pane, let selection, var items) = suggestions,
+        guard suggestionGeneration == session, case .loaded(let target, var items) = suggestions,
               items.indices.contains(index) else { return }
         suggestionRefreshTasks[index] = nil
         suggestionRefreshStates[index] = nil
@@ -559,7 +593,7 @@ public final class TranslatorModel {
             }
             shownSuggestions[wording] = replacement.text
             items[index] = replacement
-            suggestions = .loaded(pane: pane, selection: selection, items: items)
+            suggestions = .loaded(target: target, items: items)
         } catch {
             suggestionRefreshStates[index] = .failed(message: error.localizedDescription)
         }
@@ -575,6 +609,25 @@ public final class TranslatorModel {
         originalSuggestions.removeAll()
         shownSuggestions.removeAll()
         suggestions = .idle
+    }
+
+    /// Replaces the entire translation with a chosen whole-translation alternative (no smoothing pass).
+    public func applyTranslationAlternative(_ suggestion: PhraseSuggestion) {
+        guard !translation.isEmpty else { return }
+        registerUndo(snapshot(), named: "Replace Translation")
+        cancelInFlight()
+        dismissSuggestions()
+        translation = suggestion.text
+        translationIsPartial = false
+        isStopped = false
+        failure = nil
+        translationRevision += 1
+        let source = sourceLanguage ?? (completed?.sourceText == sourceText ? completed?.sourceLanguage : nil) ?? detected?.code ?? ""
+        let candidate = HistoryCandidate(sourceText: sourceText, translation: suggestion.text,
+                                         sourceLanguage: source, targetLanguage: targetLanguage, tone: tone)
+        completed = candidate
+        lastRequestKey = nil
+        scheduleHistory(candidate)
     }
 
     /// Replaces the selected phrase in the translation, then re-smooths the sentence around it.

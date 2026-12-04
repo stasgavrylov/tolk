@@ -131,6 +131,7 @@ final class AppState {
             return screen == .translation ? !translator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 : finder.canSearch || finder.isSearching
         case .history, .switchScreen: return true
+        case .suggestions: return screen == .translation && translator.canSuggestAlternatives
         case .copyTranslation: return screen == .translation && translator.canCopyTranslation
         default: return screen == .translation
         }

@@ -54,6 +54,31 @@ import TolkTestSupport
         #expect(try app.history?.entries().isEmpty == true)
     }
 
+    @Test func suggestionsCommandIsEnabledForSettledTranslationAndDisabledWhenEmptyOrBusy() async throws {
+        let provider = ControlledProvider()
+        let app = try makeApp(provider: provider)
+        let delegate = AppDelegate(app: app)
+        let item = NSMenuItem()
+        item.representedObject = InAppAction.suggestions.rawValue
+
+        #expect(!delegate.validateMenuItem(item))
+
+        app.translator.sourceText = "Привет"
+        app.translator.translateNow()
+        #expect(await eventually { provider.requests.count == 1 })
+        #expect(!delegate.validateMenuItem(item))
+
+        provider.finish(0, text: "Hallo")
+        #expect(await eventually { app.translator.translation == "Hallo" && !app.translator.isTranslating })
+        #expect(delegate.validateMenuItem(item))
+
+        app.translator.applySuggestion(.init(text: "Hoi", note: "", back: ""), range: NSRange(location: 0, length: 5))
+        #expect(await eventually { app.translator.isSmoothing })
+        #expect(!delegate.validateMenuItem(item))
+        app.translator.stop()
+        #expect(delegate.validateMenuItem(item))
+    }
+
     @Test func translationOnlyCommandsAreDisabledAndCannotMutateAHiddenDraft() throws {
         let provider = MockProvider()
         let app = try makeApp(provider: provider)

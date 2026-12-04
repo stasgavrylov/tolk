@@ -34,7 +34,8 @@ struct MainView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(EditorPalette.accent)
         .onChange(of: app.showHistory) { _, visible in
-            if !visible { registry.restoreEditorFocus() }
+            if visible { presenter.close() }
+            else { registry.restoreEditorFocus() }
         }
         .onChange(of: app.screen) { _, screen in
             presenter.close()
@@ -376,7 +377,7 @@ private struct TranslationPane: View {
                 if busy { ProgressView().controlSize(.small) }
                 Text(status).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("translationStatus")
-                if t.undoManager.canUndo, ["Restore Translation", "Replace Phrase"].contains(t.undoManager.undoActionName) {
+                if t.undoManager.canUndo, ["Restore Translation", "Replace Phrase", "Replace Translation"].contains(t.undoManager.undoActionName) {
                     Button("Undo") { t.undoManager.undo() }.accessibilityIdentifier("undoEdit")
                 }
                 if busy {
@@ -447,6 +448,9 @@ private struct TranslationPane: View {
         }
         if t.isStopped { return "Stopped" }
         if t.translation.isEmpty { return settings.liveTranslation ? "Live translation" : "Manual translation" }
+        if let shortcut = settings.bindings[.suggestions]?.displayString {
+            return "Press \(shortcut) for alternatives · select a phrase to refine"
+        }
         return "Select a word or phrase for alternatives"
     }
 }
